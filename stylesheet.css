@@ -22,9 +22,8 @@
   background-color: rgba(255, 255, 255, 0.16);
 }
 
-/* Enter is a pill in the accent colour, as on Gboard */
+/* Enter in the accent colour (Gboard's pill shape left out: the same corners as the other keys) */
 #keyboard .keyboard-key.tkp-enter-key {
-  border-radius: 999px;
   background-color: -st-accent-color;
   color: #ffffff;
 }
