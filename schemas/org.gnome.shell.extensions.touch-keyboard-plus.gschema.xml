@@ -32,6 +32,36 @@
       <summary>Stretch keys to the full width</summary>
       <description>The stock keyboard keeps its keys' proportions and leaves empty space at the sides of wide screens.</description>
     </key>
+    <key name="keyboard-width" type="i">
+      <range min="40" max="100"/>
+      <default>100</default>
+      <summary>Keyboard width (% of the screen)</summary>
+      <description>Narrower keyboards are easier to reach with the thumbs on a large screen.</description>
+    </key>
+    <key name="keyboard-position" type="s">
+      <choices>
+        <choice value="center"/>
+        <choice value="left"/>
+        <choice value="right"/>
+      </choices>
+      <default>'center'</default>
+      <summary>Where a narrower keyboard sits</summary>
+    </key>
+    <key name="numpad-key-width" type="i">
+      <range min="50" max="200"/>
+      <default>100</default>
+      <summary>Number pad key width (% of a letter key)</summary>
+    </key>
+    <key name="numpad-gap" type="i">
+      <range min="0" max="200"/>
+      <default>40</default>
+      <summary>Gap before the number pad (% of a letter key)</summary>
+    </key>
+    <key name="key-spacing" type="i">
+      <range min="0" max="16"/>
+      <default>6</default>
+      <summary>Space between keys (pixels)</summary>
+    </key>
     <key name="height-landscape" type="i">
       <range min="15" max="60"/>
       <default>33</default>

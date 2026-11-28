@@ -12,7 +12,10 @@ GNOME's stock keyboard (they still get the long-press delay).
 - **Android-style layout**: ten-key rows, shift and backspace beside the bottom letter row, and a
   `?123 , emoji space . enter` bottom row.
 - **Number pad** to the right of the letters: off, in landscape only (default), or always.
-- **Height** for landscape and portrait, as a percentage of the screen, and **full-width keys**.
+- **Size**: height for landscape and portrait, keyboard width (% of the screen) placed left, centre or right, key
+  stretching, number pad key width and gap, and the space between keys.
+- **Emoji key**: GNOME 51 never shows it (it reads the field type from a property the keyboard never sets); it is
+  shown again for ordinary text fields, as GNOME intends.
 - **Showing on focus**: in tablet mode (default), the keyboard opens when a text field gets focus, however it was
   tapped or reached. Hiding it lasts until focus moves to another field. It can also be limited to touch only
   (GNOME's default) or be available always.
@@ -34,8 +37,9 @@ gnome-extensions prefs touch-keyboard-plus@timelincoln.github.io
 ## How it works
 
 `extension.js` lists every hook at the top. In short: `Keyboard._updateLayout` is replaced to build the key pages
-from GNOME's own layout JSON after rearranging it; `_relayout` sets the height; `_setActiveLevel` removes the side
-margins; `Key._makeKey` adds the symbol label, the delay and the long-press behaviour; and the keyboard manager's
+from GNOME's own layout JSON after rearranging it; `_relayout` sets the height; `_setActiveLevel` stretches the keys and sets the keyboard's
+width and position; the key pages use a small layout manager of their own so keys can have any fractional width;
+`_shouldShowEmoji` works around GNOME 51 never showing the emoji key, and defers to GNOME once that is fixed; `Key._makeKey` adds the symbol label, the delay and the long-press behaviour; and the keyboard manager's
 `_lastDeviceIsTouchscreen` and touch-mode check decide when the keyboard is available. The private classes are
 taken from a live keyboard. Disabling the extension restores all of it.
 

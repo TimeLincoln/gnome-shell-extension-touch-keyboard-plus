@@ -5,7 +5,11 @@
 //   Keyboard.prototype._updateLayout   builds the key pages from the stock layout JSON, rearranged (Android
 //                                      layout, number pad, long-press symbols)
 //   Keyboard.prototype._relayout       keyboard height
-//   Keyboard.prototype._setActiveLevel full-width keys (the AspectContainer otherwise letterboxes them)
+//   Keyboard.prototype._setActiveLevel full-width keys (the AspectContainer otherwise letterboxes them), and
+//                                      the keyboard's width and position
+//   Keyboard.prototype._shouldShowEmoji the emoji key: GNOME 51 reads the field's purpose from a property the
+//                                      Keyboard never sets, so it never shows it; GNOME's answer is used once
+//                                      that property is set
 //   Key.prototype._init / _makeKey     symbol hints, the long-press delay, long press types the symbol
 //   Main.keyboard._lastDeviceIsTouchscreen and ._seat (instance fields)
 //                                      when the keyboard is available (the manager's signal handlers are bound
@@ -15,6 +19,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -29,12 +34,77 @@ const HINTS = [
     ['*', '"', "'", ':', ';', '!', '?'],
 ];
 const NUMPAD = [['7', '8', '9'], ['4', '5', '6'], ['1', '2', '3']];
-const NUMPAD_GAP = 0.4;
 const FOCUS_POLL_MS = 300;
 const STOCK_PURPOSES = new Set([
     Clutter.InputContentPurpose.DIGITS, Clutter.InputContentPurpose.NUMBER, Clutter.InputContentPurpose.PHONE,
     Clutter.InputContentPurpose.EMAIL, Clutter.InputContentPurpose.URL, Clutter.InputContentPurpose.TERMINAL,
 ]);
+
+/**
+ * Places keys at fractional grid positions, rounding only each key's edges. Clutter.GridLayout (what the stock
+ * KeyContainer uses) works in whole columns, so keys narrower or wider than half-key steps would need hundreds of
+ * columns, and it gives the pixels left over to the first ones: the keys would grow narrower to the right.
+ */
+const KeyGridLayout = GObject.registerClass(
+class KeyGridLayout extends Clutter.LayoutManager {
+    _init(container) {
+        super._init();
+        this._container = container;
+        this._cells = new WeakMap();
+    }
+
+    /** As Clutter.GridLayout.attach(): adds the key to the page, in any units (KeyContainer passes key units x 2). */
+    attach(child, left, top, width, height) {
+        this._cells.set(child, {left, top, width, height});
+        this._container.add_child(child);
+        this.layout_changed();
+    }
+
+    /** The occupied grid (KeyContainer numbers its rows from 1, so it is measured from the first used one). */
+    _extent(container) {
+        let first = Infinity, columns = 0, last = 0, minHeight = 0;
+        for (const child of container.get_children()) {
+            const cell = this._cells.get(child);
+            if (!cell)
+                continue;
+            first = Math.min(first, cell.top);
+            columns = Math.max(columns, cell.left + cell.width);
+            last = Math.max(last, cell.top + cell.height);
+            minHeight = Math.max(minHeight, child.get_preferred_height(-1)[0] / cell.height);
+        }
+        return first === Infinity ? {first: 0, columns: 0, rows: 0, minHeight: 0}
+            : {first, columns, rows: last - first, minHeight};
+    }
+
+    vfunc_get_preferred_width(container, _forHeight) {
+        return [0, 0];
+    }
+
+    vfunc_get_preferred_height(container, _forWidth) {
+        const {rows, minHeight} = this._extent(container);
+        return [rows * minHeight, rows * minHeight];
+    }
+
+    vfunc_allocate(container, box) {
+        const {first, columns, rows} = this._extent(container);
+        if (!columns || !rows)
+            return;
+        const width = box.get_width() / columns;
+        const height = box.get_height() / rows;
+        for (const child of container.get_children()) {
+            const cell = this._cells.get(child);
+            if (!cell)
+                continue;
+            const x1 = Math.round(cell.left * width);
+            const y1 = Math.round((cell.top - first) * height);
+            const childBox = new Clutter.ActorBox();
+            childBox.set_origin(x1, y1);
+            childBox.set_size(Math.round((cell.left + cell.width) * width) - x1,
+                Math.round((cell.top - first + cell.height) * height) - y1);
+            child.allocate(childBox);
+        }
+    }
+});
 
 let ext = null;  // the enabled extension, read by the patched methods
 let pendingTag = null;  // the tag of the Key being constructed (Key._init calls _makeKey for its own button)
@@ -132,7 +202,7 @@ function androidLevel(level, multipleSources) {
 }
 
 /** Changes a stock layout model as the settings ask. */
-function transformModel(model, {android, hints, numpad, multipleSources}) {
+function transformModel(model, {android, hints, numpad, numpadWidth, numpadGap, multipleSources}) {
     for (const level of model.levels) {
         if (level.level !== 'default' && level.level !== 'shift')
             continue;
@@ -147,9 +217,9 @@ function transformModel(model, {android, hints, numpad, multipleSources}) {
         if (numpad && level.rows.length === 4) {
             const width = Math.max(...level.rows.map(rowWidth));
             level.rows.forEach((row, index) => {
-                const digits = index < 3 ? NUMPAD[index].map(d => ({strings: [d]}))
-                    : [{strings: ['0'], width: 2}, {strings: ['.']}];
-                digits[0].leftOffset = width - rowWidth(row) + NUMPAD_GAP;
+                const digits = index < 3 ? NUMPAD[index].map(d => ({strings: [d], width: numpadWidth}))
+                    : [{strings: ['0'], width: 2 * numpadWidth}, {strings: ['.'], width: numpadWidth}];
+                digits[0].leftOffset = width - rowWidth(row) + numpadGap;
                 digits.forEach(key => tag(key, {numpad: true}));
                 row.push(...digits);
             });
@@ -161,10 +231,6 @@ function transformModel(model, {android, hints, numpad, multipleSources}) {
 function landscape() {
     const monitor = Main.layoutManager.keyboardMonitor;
     return !monitor || monitor.width > monitor.height;
-}
-
-function longPressGestures(button) {
-    return button.get_actions().filter(action => action instanceof Clutter.LongPressGesture);
 }
 
 export default class TouchKeyboardPlus extends Extension {
@@ -195,6 +261,9 @@ export default class TouchKeyboardPlus extends Extension {
         this._injections = null;
         this._keyClass = null;
         this._containerClass = null;
+        const container = Main.keyboard?.keyboardActor?._aspectContainer;
+        if (container)
+            container.margin_left = container.margin_right = 0;
         this._rebuild();  // the stock keys again
         this._settings = null;
         ext = null;
@@ -213,7 +282,8 @@ export default class TouchKeyboardPlus extends Extension {
             this._applyShowMode();
         } else if (key === 'open-on-focus') {
             this._syncFocusPoll();
-        } else if (key === 'height-landscape' || key === 'height-portrait' || key === 'full-width') {
+        } else if (['height-landscape', 'height-portrait', 'full-width', 'keyboard-width',
+            'keyboard-position'].includes(key)) {
             const keyboard = Main.keyboard?.keyboardActor;
             if (keyboard) {
                 keyboard._relayout();
@@ -270,18 +340,41 @@ export default class TouchKeyboardPlus extends Extension {
             self._stretch(this);
         });
 
+        // GNOME 51's check reads this._purpose, which Keyboard never sets, so it always says no. Once something sets
+        // it (a fixed GNOME), GNOME's check decides; until then its rules are applied to the purpose the keyboard
+        // controller does keep.
+        this._injections.overrideMethod(proto, '_shouldShowEmoji', original => function () {
+            if (this._purpose !== undefined)
+                return original.call(this);
+            if ((Main.inputMethod.content_hints & Clutter.InputContentHintFlags.NO_EMOJI) !== 0)
+                return false;
+            const purpose = this._keyboardController?.purpose ?? Clutter.InputContentPurpose.NORMAL;
+            return [Clutter.InputContentPurpose.NORMAL, Clutter.InputContentPurpose.ALPHA,
+                Clutter.InputContentPurpose.PASSWORD, Clutter.InputContentPurpose.TERMINAL].includes(purpose);
+        });
+
         this._injections.overrideMethod(proto, '_setActiveLevel', original => function (...args) {
             original.call(this, ...args);
             self._stretch(this);
         });
     }
 
-    /** Full width: an aspect ratio wider than any screen, so the AspectContainer never letterboxes the keys. */
+    /**
+     * Full width: an aspect ratio wider than any screen, so the AspectContainer never letterboxes the keys. A
+     * narrower keyboard is margins on the keys' container, on one side or both.
+     */
     _stretch(keyboard) {
-        if (this._settings.get_boolean('full-width') && keyboard._aspectContainer && keyboard._currentPage) {
-            keyboard._aspectContainer._ratio = 1e4;
-            keyboard._aspectContainer.queue_relayout();
-        }
+        const container = keyboard._aspectContainer;
+        const monitor = Main.layoutManager.keyboardMonitor;
+        if (!container || !monitor)
+            return;
+        const spare = monitor.width * (100 - this._settings.get_int('keyboard-width')) / 100;
+        const position = this._settings.get_string('keyboard-position');
+        container.margin_left = position === 'right' ? spare : position === 'left' ? 0 : spare / 2;
+        container.margin_right = spare - container.margin_left;
+        if (this._settings.get_boolean('full-width') && keyboard._currentPage)
+            container._ratio = 1e4;
+        container.queue_relayout();
     }
 
     _capture(keyboard) {
@@ -313,6 +406,8 @@ export default class TouchKeyboardPlus extends Extension {
             android: this._settings.get_boolean('android-layout'),
             hints: this.hints,
             numpad: numpad === 'always' || (numpad === 'landscape' && keyboard._tkpLandscape),
+            numpadWidth: this._settings.get_int('numpad-key-width') / 100,
+            numpadGap: this._settings.get_int('numpad-gap') / 100,
             multipleSources,
         });
 
@@ -330,6 +425,10 @@ export default class TouchKeyboardPlus extends Extension {
             const levelLayout = new this._containerClass();
             levelLayout.shiftKeys = [];
             levelLayout.mode = level.mode;
+            // KeyContainer.appendKey places keys through its _gridLayout.attach(); ours takes any fraction
+            const grid = new KeyGridLayout(levelLayout);
+            levelLayout.layout_manager = grid;
+            levelLayout._gridLayout = grid;
             for (const row of level.rows) {
                 levelLayout.appendRow();
                 keyboard._addRowKeys(row, levelLayout, keyboard._emojiVisible);
@@ -354,6 +453,8 @@ export default class TouchKeyboardPlus extends Extension {
             }
             if (this._tkp?.numpad)
                 this.keyButton.add_style_class_name('tkp-numpad-key');
+            if (ext)
+                this.set_style(`padding: ${ext._settings.get_int('key-spacing') / 2}px;`);
         });
 
         // Key._makeKey as GNOME Shell 51 has it, plus the hint label, the delay, and long press typing the symbol
