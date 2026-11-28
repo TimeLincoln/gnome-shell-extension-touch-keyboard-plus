@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.touch-keyboard-plus" path="/org/gnome/shell/extensions/touch-keyboard-plus/">
+    <key name="long-press-delay" type="i">
+      <range min="150" max="1500"/>
+      <default>350</default>
+      <summary>Long-press delay (ms)</summary>
+      <description>How long a key must be held before its symbol, accents, shift lock or delete repeat start.</description>
+    </key>
+    <key name="symbol-hints" type="b">
+      <default>true</default>
+      <summary>Long press for symbols and numbers</summary>
+      <description>Shows a symbol or number in the corner of the letter keys; holding the key types it.</description>
+    </key>
+    <key name="android-layout" type="b">
+      <default>true</default>
+      <summary>Android-style layout</summary>
+      <description>Ten-key rows, shift and backspace beside the bottom letter row, and a ?123 , emoji space . enter bottom row.</description>
+    </key>
+    <key name="number-pad" type="s">
+      <choices>
+        <choice value="off"/>
+        <choice value="landscape"/>
+        <choice value="always"/>
+      </choices>
+      <default>'landscape'</default>
+      <summary>Number pad</summary>
+      <description>A 3-column number pad to the right of the letters: off, only in landscape, or always.</description>
+    </key>
+    <key name="full-width" type="b">
+      <default>true</default>
+      <summary>Stretch keys to the full width</summary>
+      <description>The stock keyboard keeps its keys' proportions and leaves empty space at the sides of wide screens.</description>
+    </key>
+    <key name="height-landscape" type="i">
+      <range min="15" max="60"/>
+      <default>33</default>
+      <summary>Keyboard height in landscape (% of the screen)</summary>
+    </key>
+    <key name="height-portrait" type="i">
+      <range min="15" max="60"/>
+      <default>25</default>
+      <summary>Keyboard height in portrait (% of the screen)</summary>
+    </key>
+    <key name="show-mode" type="s">
+      <choices>
+        <choice value="touch"/>
+        <choice value="tablet"/>
+        <choice value="always"/>
+      </choices>
+      <default>'tablet'</default>
+      <summary>When the keyboard is available</summary>
+      <description>touch: only after touching the screen (GNOME's default); tablet: in tablet mode, whatever was used to tap the field; always: also in laptop mode.</description>
+    </key>
+    <key name="open-on-focus" type="b">
+      <default>true</default>
+      <summary>Open when a text field gets focus</summary>
+      <description>Opens the keyboard whenever an application's text field gets focus (by tapping, clicking or Tab), even if the application does not ask for it. Hiding the keyboard keeps it hidden until the focus moves to another field.</description>
+    </key>
+  </schema>
+</schemalist>

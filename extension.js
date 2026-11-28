@@ -1,0 +1,512 @@
+// Touch Keyboard Plus: improves GNOME Shell's own on-screen keyboard (ui/keyboard.js) instead of replacing it,
+// so language switching, the emoji picker, suggestions and the shell's own text fields keep working.
+//
+// Hooks (all restored by disable()):
+//   Keyboard.prototype._updateLayout   builds the key pages from the stock layout JSON, rearranged (Android
+//                                      layout, number pad, long-press symbols)
+//   Keyboard.prototype._relayout       keyboard height
+//   Keyboard.prototype._setActiveLevel full-width keys (the AspectContainer otherwise letterboxes them)
+//   Key.prototype._init / _makeKey     symbol hints, the long-press delay, long press types the symbol
+//   Main.keyboard._lastDeviceIsTouchscreen and ._seat (instance fields)
+//                                      when the keyboard is available (the manager's signal handlers are bound
+//                                      to the original _syncEnabled, so it is these it consults that change)
+// Key, KeyContainer and AspectContainer are not exported; they are taken from a live keyboard's actors.
+
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import St from 'gi://St';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as KeyboardUI from 'resource:///org/gnome/shell/ui/keyboard.js';
+import * as InputSourceManager from 'resource:///org/gnome/shell/ui/status/keyboard.js';
+import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+// Gboard's long-press symbols, by position in the three letter rows
+const HINTS = [
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['@', '#', '$', '_', '&', '-', '+', '(', ')'],
+    ['*', '"', "'", ':', ';', '!', '?'],
+];
+const NUMPAD = [['7', '8', '9'], ['4', '5', '6'], ['1', '2', '3']];
+const NUMPAD_GAP = 0.4;
+const FOCUS_POLL_MS = 300;
+const STOCK_PURPOSES = new Set([
+    Clutter.InputContentPurpose.DIGITS, Clutter.InputContentPurpose.NUMBER, Clutter.InputContentPurpose.PHONE,
+    Clutter.InputContentPurpose.EMAIL, Clutter.InputContentPurpose.URL, Clutter.InputContentPurpose.TERMINAL,
+]);
+
+let ext = null;  // the enabled extension, read by the patched methods
+let pendingTag = null;  // the tag of the Key being constructed (Key._init calls _makeKey for its own button)
+
+function loadModel(name) {
+    try {
+        const file = Gio.File.new_for_uri(`resource:///org/gnome/shell/osk-layouts/${name}.json`);
+        const [, contents] = file.load_contents(null);
+        return JSON.parse(new TextDecoder().decode(contents));
+    } catch {
+        return null;
+    }
+}
+
+/** The stock layout for an input source, as Keyboard._updateLayout picks it. */
+function groupModel(groupName) {
+    const groups = [groupName];
+    if (groupName.includes('+'))
+        groups.push(groupName.replace(/\+.*/, ''));
+    groups.push('us');
+    for (const group of groups) {
+        const model = loadModel(group);
+        if (model)
+            return model;
+    }
+    return null;
+}
+
+function rowWidth(row) {
+    return row.reduce((sum, key) => sum + (key.leftOffset ?? 0) + (key.width ?? 1), 0);
+}
+
+/** Extra data for a Key, carried on its strings array (Keyboard._addRowKeys passes that array to Key). */
+function tag(key, data) {
+    key.strings ??= [];
+    key.strings.tkp = {...key.strings.tkp, ...data};
+}
+
+function isCharacter(key) {
+    return Array.isArray(key.strings) && key.strings.length > 0 && !key.action && !key.keyval;
+}
+
+function addHint(key, hint) {
+    if (!hint || !isCharacter(key) || key.strings[0] === hint)
+        return;
+    const [first, ...rest] = key.strings;
+    key.strings = [first, hint, ...rest.filter(s => s !== hint)];
+    tag(key, {hint});
+}
+
+/**
+ * Rearranges a letter level (default, shift) of a stock layout into the Android shape. Returns its width in key
+ * units, or 0 if the layout is not the usual 4-row shape (it is then left as it is).
+ */
+function androidLevel(level, multipleSources) {
+    const rows = level.rows;
+    if (rows.length !== 4)
+        return 0;
+    const all = rows.flat();
+    const find = test => all.find(test);
+    const shift = find(k => k.action === 'levelSwitch' && k.iconName === 'osk-shift-symbolic');
+    const remove = find(k => k.action === 'delete');
+    const enter = find(k => k.keyval === '0xff0d');
+    const symbols = find(k => k.action === 'levelSwitch' && typeof k.level === 'string' && k.level.startsWith('opt'));
+    const space = find(k => isCharacter(k) && k.strings[0] === ' ');
+    const emoji = find(k => k.action === 'emoji');
+    const hide = find(k => k.action === 'hide');
+    const language = find(k => k.action === 'languageMenu');
+    if (!shift || !remove || !enter || !symbols || !space)
+        return 0;
+    const isPunctuation = k => isCharacter(k) && (k.strings[0] === ',' || k.strings[0] === '.');
+    const comma = find(k => isCharacter(k) && k.strings[0] === ',');
+    const period = find(k => isCharacter(k) && k.strings[0] === '.');
+
+    const letters = rows.slice(0, 3).map(row => row.filter(k => isCharacter(k) && !isPunctuation(k) &&
+                                                         k.strings[0] !== ' '));
+    const width = Math.max(10, letters[0].length, letters[1].length, letters[2].length + 3);
+    const strip = k => ({...k, width: 1, leftOffset: 0});
+    const centered = row => {
+        const keys = row.map(strip);
+        if (keys.length)
+            keys[0].leftOffset = (width - keys.length) / 2;
+        return keys;
+    };
+    const side = (width - letters[2].length) / 2;
+    const bottom = [{...symbols, width: 1.5, leftOffset: 0}];
+    if (comma)
+        bottom.push({...comma, width: 1, leftOffset: 0});
+    if (emoji)
+        bottom.push({...emoji, width: 1, leftOffset: 0});
+    const spaceKey = {...space, leftOffset: 0};
+    bottom.push(spaceKey);
+    if (period)
+        bottom.push({...period, width: 1, leftOffset: 0});
+    if (language && multipleSources)
+        bottom.push({...language, width: 1, leftOffset: 0});
+    if (hide)
+        bottom.push({...hide, width: 1, leftOffset: 0});
+    bottom.push({...enter, width: 1.5, leftOffset: 0});
+    spaceKey.width = Math.max(2, width - rowWidth(bottom.filter(k => k !== spaceKey)));
+
+    level.rows = [
+        centered(letters[0]),
+        centered(letters[1]),
+        [{...shift, width: side, leftOffset: 0}, ...letters[2].map(strip), {...remove, width: side, leftOffset: 0}],
+        bottom,
+    ];
+    return width;
+}
+
+/** Changes a stock layout model as the settings ask. */
+function transformModel(model, {android, hints, numpad, multipleSources}) {
+    for (const level of model.levels) {
+        if (level.level !== 'default' && level.level !== 'shift')
+            continue;
+        if (android)
+            androidLevel(level, multipleSources);
+        if (hints) {
+            level.rows.slice(0, 3).forEach((row, index) => {
+                row.filter(isCharacter).filter(k => k.strings[0] !== ',' && k.strings[0] !== '.')
+                    .forEach((key, position) => addHint(key, HINTS[index][position]));
+            });
+        }
+        if (numpad && level.rows.length === 4) {
+            const width = Math.max(...level.rows.map(rowWidth));
+            level.rows.forEach((row, index) => {
+                const digits = index < 3 ? NUMPAD[index].map(d => ({strings: [d]}))
+                    : [{strings: ['0'], width: 2}, {strings: ['.']}];
+                digits[0].leftOffset = width - rowWidth(row) + NUMPAD_GAP;
+                digits.forEach(key => tag(key, {numpad: true}));
+                row.push(...digits);
+            });
+        }
+    }
+    return model;
+}
+
+function landscape() {
+    const monitor = Main.layoutManager.keyboardMonitor;
+    return !monitor || monitor.width > monitor.height;
+}
+
+function longPressGestures(button) {
+    return button.get_actions().filter(action => action instanceof Clutter.LongPressGesture);
+}
+
+export default class TouchKeyboardPlus extends Extension {
+    enable() {
+        ext = this;
+        this._settings = this.getSettings();
+        this._injections = new InjectionManager();
+        this._keyClass = null;
+        this._containerClass = null;
+        this._patchKeyboard();
+        this._applyShowMode();
+        this._settings.connectObject('changed', (_settings, key) => this._onSettingChanged(key), this);
+        this._focusPoll = 0;
+        this._lastFocus = null;
+        this._lastFocused = false;
+        this._syncFocusPoll();
+        this._rebuild();
+    }
+
+    disable() {
+        this._settings.disconnectObject(this);
+        if (this._focusPoll) {
+            GLib.source_remove(this._focusPoll);
+            this._focusPoll = 0;
+        }
+        this._restoreShowMode();
+        this._injections.clear();
+        this._injections = null;
+        this._keyClass = null;
+        this._containerClass = null;
+        this._rebuild();  // the stock keys again
+        this._settings = null;
+        ext = null;
+    }
+
+    get delay() {
+        return this._settings.get_int('long-press-delay');
+    }
+
+    get hints() {
+        return this._settings.get_boolean('symbol-hints');
+    }
+
+    _onSettingChanged(key) {
+        if (key === 'show-mode') {
+            this._applyShowMode();
+        } else if (key === 'open-on-focus') {
+            this._syncFocusPoll();
+        } else if (key === 'height-landscape' || key === 'height-portrait' || key === 'full-width') {
+            const keyboard = Main.keyboard?.keyboardActor;
+            if (keyboard) {
+                keyboard._relayout();
+                if (keyboard._currentPage)
+                    keyboard._aspectContainer.setRatio(...keyboard._currentPage.getRatio());
+                this._stretch(keyboard);
+            }
+        } else {
+            this._rebuild();
+        }
+    }
+
+    _rebuild() {
+        const keyboard = Main.keyboard?.keyboardActor;
+        if (!keyboard)
+            return;
+        keyboard._updateKeys();
+        keyboard._relayout();
+    }
+
+    // ---- the keyboard's pages, size and keys ----------------------------------------------------------------
+
+    _patchKeyboard() {
+        const proto = KeyboardUI.Keyboard.prototype;
+        const self = this;
+
+        this._injections.overrideMethod(proto, '_updateLayout', original => function (groupName, purpose) {
+            if (!self._keyClass) {
+                // The first time: let the stock code build its layout, and take the private classes from it
+                original.call(this, groupName, purpose);
+                self._capture(this);
+                if (!self._keyClass)
+                    return;
+            }
+            self._buildLayout(this, groupName, purpose, original);
+        });
+
+        this._injections.overrideMethod(proto, '_relayout', original => function () {
+            const monitor = Main.layoutManager.keyboardMonitor;
+            if (!monitor)
+                return;
+            // A rotation changes whether the landscape-only number pad is shown
+            if (this._tkpLandscape !== undefined && this._tkpLandscape !== landscape() &&
+                self._settings.get_string('number-pad') === 'landscape') {
+                this._tkpLandscape = landscape();
+                this._updateKeys();
+            }
+            const [minHeight] = this.get_preferred_height(-1);
+            const percent = monitor.width > monitor.height
+                ? self._settings.get_int('height-landscape') : self._settings.get_int('height-portrait');
+            this.width = monitor.width;
+            this.height = Math.clamp(monitor.height * percent / 100, Math.min(minHeight, monitor.height * 0.6),
+                monitor.height * 0.6);
+            self._stretch(this);
+        });
+
+        this._injections.overrideMethod(proto, '_setActiveLevel', original => function (...args) {
+            original.call(this, ...args);
+            self._stretch(this);
+        });
+    }
+
+    /** Full width: an aspect ratio wider than any screen, so the AspectContainer never letterboxes the keys. */
+    _stretch(keyboard) {
+        if (this._settings.get_boolean('full-width') && keyboard._aspectContainer && keyboard._currentPage) {
+            keyboard._aspectContainer._ratio = 1e4;
+            keyboard._aspectContainer.queue_relayout();
+        }
+    }
+
+    _capture(keyboard) {
+        const page = keyboard._currentLayout?.get_first_child();
+        const key = page?.get_children().find(child => child.keyButton);
+        if (!page || !key) {
+            console.warn('Touch Keyboard Plus: the stock keyboard has no keys to learn from; leaving it unchanged');
+            return;
+        }
+        this._containerClass = page.constructor;
+        this._keyClass = key.constructor;
+        this._patchKey(this._keyClass.prototype);
+    }
+
+    _buildLayout(keyboard, groupName, purpose, original) {
+        const model = STOCK_PURPOSES.has(purpose) ? null : groupModel(groupName);
+        if (!model) {
+            original.call(keyboard, groupName, purpose);
+            return;
+        }
+        const numpad = this._settings.get_string('number-pad');
+        keyboard._tkpLandscape = landscape();
+        let multipleSources = false;
+        try {
+            multipleSources = Object.keys(InputSourceManager.getInputSourceManager().inputSources).length > 1;
+        } catch {}
+        transformModel(model, {
+            android: this._settings.get_boolean('android-layout'),
+            hints: this.hints,
+            numpad: numpad === 'always' || (numpad === 'landscape' && keyboard._tkpLandscape),
+            multipleSources,
+        });
+
+        // The rest is Keyboard._updateLayout as GNOME Shell 51 has it, with this model
+        const layers = {};
+        const layout = new Clutter.Actor({
+            layout_manager: new Clutter.BinLayout(),
+            x_expand: true,
+            y_expand: true,
+        });
+        keyboard._emojiVisible = keyboard._shouldShowEmoji();
+        keyboard._modifiers.clear();
+        keyboard._modifierKeys.clear();
+        for (const level of model.levels) {
+            const levelLayout = new this._containerClass();
+            levelLayout.shiftKeys = [];
+            levelLayout.mode = level.mode;
+            for (const row of level.rows) {
+                levelLayout.appendRow();
+                keyboard._addRowKeys(row, levelLayout, keyboard._emojiVisible);
+            }
+            layers[level.level] = levelLayout;
+            layout.add_child(levelLayout);
+            levelLayout.hide();
+        }
+        keyboard._aspectContainer.add_child(layout);
+        keyboard._currentLayout?.destroy();
+        keyboard._currentLayout = layout;
+        keyboard._layers = layers;
+    }
+
+    _patchKey(proto) {
+        this._injections.overrideMethod(proto, '_init', original => function (params, extendedKeys = []) {
+            pendingTag = extendedKeys?.tkp ?? null;
+            try {
+                original.call(this, params, extendedKeys);
+            } finally {
+                pendingTag = null;
+            }
+            if (this._tkp?.numpad)
+                this.keyButton.add_style_class_name('tkp-numpad-key');
+        });
+
+        // Key._makeKey as GNOME Shell 51 has it, plus the hint label, the delay, and long press typing the symbol
+        this._injections.overrideMethod(proto, '_makeKey', () => function (commitString, label, icon) {
+            const main = !this.keyButton;  // the key itself, not one of its long-press popup keys
+            if (main)
+                this._tkp = pendingTag;
+            const hint = main && ext?.hints ? this._tkp?.hint : null;
+            const button = new St.Button({style_class: 'keyboard-key', x_expand: true});
+            const text = label || commitString;
+
+            if (icon) {
+                const child = new St.Icon({icon_name: icon});
+                button.set_child(child);
+                this._icon = child;
+            } else if (hint && text) {
+                const box = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: true});
+                box.add_child(new St.Label({
+                    text, x_expand: true, y_expand: true,
+                    x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+                }));
+                box.add_child(new St.Label({
+                    text: hint, style_class: 'tkp-hint', x_expand: true, y_expand: true,
+                    x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.START,
+                }));
+                button.set_child(box);
+            } else if (text) {
+                button.set_label(text);
+            }
+
+            const longPress = new Clutter.LongPressGesture();
+            longPress.set_long_press_duration_ms(ext?.delay ?? -1);
+            longPress.connect('recognize', () => {
+                this.emit('long-press');
+                if (!main)
+                    return;
+                if (hint && this._extendedKeys.length === 1) {
+                    // Only the symbol: type it now, as Android does (the release then types nothing)
+                    this._tkpLongPressed = true;
+                    this.emit('commit', hint);
+                } else if (this._extendedKeys.length > 0) {
+                    this._tkpLongPressed = !this._hasAction && !this._keyval;  // a character: not typed on release
+                    this._ensureExtendedKeysPopup();
+                    this._showSubkeys();
+                }
+            });
+            button.add_action(longPress);
+
+            if (main) {
+                button.connect('notify::pressed', () => {
+                    if (button.pressed)
+                        this._tkpLongPressed = false;
+                });
+            }
+
+            button.connect('clicked', () => {
+                if (main && this._tkpLongPressed) {
+                    this._tkpLongPressed = false;
+                    return;
+                }
+                if (this._keyval && button === this.keyButton)
+                    this.emit('keyval', this._keyval);
+                else if (commitString)
+                    this.emit('commit', commitString);
+                else if (!this._hasAction)
+                    console.error('Need keyval, commitString or an action');
+
+                this.emit('released');
+                this._hideSubkeys();
+            });
+
+            return button;
+        });
+    }
+
+    // ---- when the keyboard is available, and opening it on focus ---------------------------------------------
+
+    _applyShowMode() {
+        const manager = Main.keyboard;
+        if (!manager)
+            return;
+        const mode = this._settings.get_string('show-mode');
+        if (!this._realSeat) {
+            this._realSeat = manager._seat;
+            const seat = this._realSeat;
+            const extension = this;
+            manager._lastDeviceIsTouchscreen = function () {
+                return extension._settings?.get_string('show-mode') !== 'touch' ||
+                    KeyboardUI.KeyboardManager.prototype._lastDeviceIsTouchscreen.call(this);
+            };
+            manager._seat = {
+                get_touch_mode: () => extension._settings?.get_string('show-mode') === 'always' ||
+                    seat.get_touch_mode(),
+            };
+        }
+        console.debug(`Touch Keyboard Plus: show mode ${mode}`);
+        manager._syncEnabled();
+        this._rebuild();
+    }
+
+    _restoreShowMode() {
+        const manager = Main.keyboard;
+        if (!manager || !this._realSeat)
+            return;
+        delete manager._lastDeviceIsTouchscreen;
+        manager._seat = this._realSeat;
+        this._realSeat = null;
+        manager._syncEnabled();
+    }
+
+    _syncFocusPoll() {
+        const wanted = this._settings.get_boolean('open-on-focus');
+        if (wanted && !this._focusPoll) {
+            this._focusPoll = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FOCUS_POLL_MS, () => {
+                this._checkFocus();
+                return GLib.SOURCE_CONTINUE;
+            });
+            GLib.Source.set_name_by_id(this._focusPoll, '[touch-keyboard-plus] focus');
+        } else if (!wanted && this._focusPoll) {
+            GLib.source_remove(this._focusPoll);
+            this._focusPoll = 0;
+        }
+    }
+
+    /** Opens the keyboard when an application's text field gains focus; hiding it lasts until the focus moves. */
+    _checkFocus() {
+        const focus = Main.inputMethod?.currentFocus ?? null;
+        let focused = false;
+        try {
+            focused = !!focus?.is_focused();
+        } catch {}
+        const gained = focused && (focus !== this._lastFocus || !this._lastFocused);
+        this._lastFocus = focus;
+        this._lastFocused = focused;
+
+        const keyboard = Main.keyboard?.keyboardActor;  // only there while the keyboard is available
+        if (!gained || !keyboard || keyboard.visible || Main.overview.visible)
+            return;
+        if ((Main.inputMethod.content_hints & Clutter.InputContentHintFlags.INHIBIT_OSK) !== 0)
+            return;
+        keyboard.open(Main.layoutManager.focusIndex);
+    }
+}

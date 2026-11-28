@@ -1,0 +1,23 @@
+/* Touch Keyboard Plus: Android-like keys on top of the shell theme's .keyboard-key */
+#keyboard .key-container {
+  padding: 3px;
+  spacing: 3px;
+}
+
+#keyboard .keyboard-key {
+  border-radius: 8px;
+  font-weight: normal;
+}
+
+/* The long-press symbol in the corner of a letter key */
+.keyboard-key .tkp-hint {
+  font-size: 0.5em;
+  font-weight: normal;
+  color: rgba(255, 255, 255, 0.55);
+  padding: 3px 6px 0 0;
+}
+
+/* Number pad keys stand apart from the letters */
+.keyboard-key.tkp-numpad-key {
+  background-color: rgba(255, 255, 255, 0.16);
+}
