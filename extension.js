@@ -5,8 +5,7 @@
 //   Keyboard.prototype._updateLayout   builds the key pages from the stock layout JSON, rearranged (Android
 //                                      layout, number pad, long-press symbols)
 //   Keyboard.prototype._relayout       keyboard height
-//   Keyboard.prototype._setActiveLevel full-width keys (the AspectContainer otherwise letterboxes them), and
-//                                      the keyboard's width and position
+//   Keyboard.prototype._setActiveLevel key width, and the keyboard's maximum width and position
 //   Keyboard.prototype._shouldShowEmoji the emoji key: GNOME 51 reads the field's purpose from a property the
 //                                      Keyboard never sets, so it never shows it; GNOME's answer is used once
 //                                      that property is set
@@ -282,7 +281,7 @@ export default class TouchKeyboardPlus extends Extension {
             this._applyShowMode();
         } else if (key === 'open-on-focus') {
             this._syncFocusPoll();
-        } else if (['height-landscape', 'height-portrait', 'full-width', 'keyboard-width',
+        } else if (['height-landscape', 'height-portrait', 'key-width', 'keyboard-width',
             'keyboard-position'].includes(key)) {
             const keyboard = Main.keyboard?.keyboardActor;
             if (keyboard) {
@@ -360,20 +359,27 @@ export default class TouchKeyboardPlus extends Extension {
     }
 
     /**
-     * Full width: an aspect ratio wider than any screen, so the AspectContainer never letterboxes the keys. A
-     * narrower keyboard is margins on the keys' container, on one side or both.
+     * Key width. GNOME keeps the page's proportions (columns:rows), so a key unit is as wide as a row is tall, and
+     * centres the keys. Here the keys' container fills a width worked out the same way and scaled by key-width,
+     * capped at keyboard-width, and placed by margins: its own proportions are switched off.
      */
     _stretch(keyboard) {
         const container = keyboard._aspectContainer;
         const monitor = Main.layoutManager.keyboardMonitor;
-        if (!container || !monitor)
+        const page = keyboard._currentPage;
+        if (!container || !monitor || !page)
             return;
-        const spare = monitor.width * (100 - this._settings.get_int('keyboard-width')) / 100;
+        const [columns, rows] = page.getRatio();
+        const suggestions = keyboard._suggestions;
+        const barHeight = suggestions?.visible ? suggestions.get_preferred_height(-1)[1] : 0;
+        const keysHeight = Math.max(1, keyboard.height - barHeight);
+        const maxWidth = monitor.width * this._settings.get_int('keyboard-width') / 100;
+        const width = Math.min(maxWidth, keysHeight / rows * columns * this._settings.get_int('key-width') / 100);
+        const spare = monitor.width - width;
         const position = this._settings.get_string('keyboard-position');
         container.margin_left = position === 'right' ? spare : position === 'left' ? 0 : spare / 2;
         container.margin_right = spare - container.margin_left;
-        if (this._settings.get_boolean('full-width') && keyboard._currentPage)
-            container._ratio = 1e4;
+        container._ratio = 1e4;
         container.queue_relayout();
     }
 

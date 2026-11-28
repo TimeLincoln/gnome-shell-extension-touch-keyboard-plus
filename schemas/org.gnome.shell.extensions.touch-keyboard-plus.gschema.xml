@@ -27,16 +27,17 @@
       <summary>Number pad</summary>
       <description>A 3-column number pad to the right of the letters: off, only in landscape, or always.</description>
     </key>
-    <key name="full-width" type="b">
-      <default>true</default>
-      <summary>Stretch keys to the full width</summary>
-      <description>The stock keyboard keeps its keys' proportions and leaves empty space at the sides of wide screens.</description>
+    <key name="key-width" type="i">
+      <range min="50" max="300"/>
+      <default>100</default>
+      <summary>Key width (% of GNOME's)</summary>
+      <description>GNOME makes each key as wide as a row is tall. Wider keys spread the keyboard out, up to its maximum width; past that the keys are as wide as fits.</description>
     </key>
     <key name="keyboard-width" type="i">
       <range min="40" max="100"/>
       <default>100</default>
-      <summary>Keyboard width (% of the screen)</summary>
-      <description>Narrower keyboards are easier to reach with the thumbs on a large screen.</description>
+      <summary>Maximum keyboard width (% of the screen)</summary>
+      <description>The keys never spread wider than this. Narrower keyboards are easier to reach with the thumbs on a large screen.</description>
     </key>
     <key name="keyboard-position" type="s">
       <choices>
@@ -45,7 +46,7 @@
         <choice value="right"/>
       </choices>
       <default>'center'</default>
-      <summary>Where a narrower keyboard sits</summary>
+      <summary>Where the keys sit when they do not fill the screen's width</summary>
     </key>
     <key name="numpad-key-width" type="i">
       <range min="50" max="200"/>

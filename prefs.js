@@ -53,14 +53,14 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
         layout.add(choiceRow(settings, 'number-pad', 'Number pad', 'A number pad to the right of the letters', [
             ['off', 'Off'], ['landscape', 'In landscape'], ['always', 'Always'],
         ]));
-        layout.add(switchRow(settings, 'full-width', 'Stretch keys',
-            'Fill the keyboard\'s width instead of keeping GNOME\'s key proportions'));
         page.add(layout);
 
         const width = new Adw.PreferencesGroup({title: 'Width'});
-        width.add(spinRow(settings, 'keyboard-width', 'Keyboard width', 'Percentage of the screen width',
+        width.add(spinRow(settings, 'key-width', 'Key width', 'Percentage of GNOME\'s key width', 50, 300, 5));
+        width.add(spinRow(settings, 'keyboard-width', 'Maximum keyboard width', 'Percentage of the screen width',
             40, 100, 5));
-        width.add(choiceRow(settings, 'keyboard-position', 'Position', 'Where a narrower keyboard sits', [
+        width.add(choiceRow(settings, 'keyboard-position', 'Position',
+            'Where the keys sit when they do not fill the screen\'s width', [
             ['center', 'Centre'], ['left', 'Left'], ['right', 'Right'],
         ]));
         width.add(spinRow(settings, 'numpad-key-width', 'Number pad key width', 'Percentage of a letter key',
