@@ -23,7 +23,7 @@ GNOME's stock keyboard (they still get the long-press delay).
 - **Look**: filled keys, borders only, or labels only (no border or background), and an Android-style bubble
   showing the key being pressed.
 - **Emoji search**, as on Gboard: a search bar on the emoji panel. While searching, the letter keys type into
-  the query, results update as you type (by name, and by keyword from IBus's emoji dictionary when installed:
+  the query, results update as you type and scroll with a finger drag (by name, and by keyword from IBus's emoji dictionary when installed:
   "happy" finds 😀), tapping one inserts it, Enter inserts the first, and ← returns to the emoji panel.
 - **Arrow keys repeat when held**, like hardware keys: pressed on touch, released on lift, so apps repeat them at
   your keyboard repeat settings.

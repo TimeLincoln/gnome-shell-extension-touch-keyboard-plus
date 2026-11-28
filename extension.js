@@ -583,6 +583,24 @@ class EmojiSearch {
             vscrollbar_policy: St.PolicyType.NEVER,
             child: this._results,
         });
+        this._scroll = scroll;
+        // Touch scrolling: a horizontal drag scrolls the results (St.ScrollView only scrolls with a wheel or
+        // touchpad). Once the drag is recognized it takes the touch, so the result under the finger is not picked.
+        const pan = new Clutter.PanGesture({pan_axis: Clutter.PanAxis.X});
+        let start = 0;
+        pan.connect('recognize', () => {
+            start = this._adjustment()?.value ?? 0;
+        });
+        pan.connect('pan-update', () => {
+            const adjustment = this._adjustment();
+            if (!adjustment)
+                return;
+            const delta = pan.get_accumulated_delta();
+            const dx = delta?.get_x?.() ?? delta?.x ?? 0;
+            adjustment.value = Math.clamp(start - dx, adjustment.lower,
+                Math.max(adjustment.lower, adjustment.upper - adjustment.page_size));
+        });
+        scroll.add_action(pan);
         this._strip.add_child(back);
         this._strip.add_child(this._field);
         this._strip.add_child(scroll);
@@ -595,6 +613,10 @@ class EmojiSearch {
             if (!keyboard.visible)
                 this.exit(false);
         }, this);
+    }
+
+    _adjustment() {
+        return this._scroll.hadjustment ?? this._scroll.get_hscroll_bar?.()?.get_adjustment?.() ?? null;
     }
 
     get stripHeight() {
@@ -657,6 +679,9 @@ class EmojiSearch {
             this._field.add_style_pseudo_class('empty');
         }
         this._results.destroy_all_children();
+        const adjustment = this._adjustment();
+        if (adjustment)
+            adjustment.value = adjustment.lower;  // new results start at the beginning
         const found = searchEmoji(this._query);
         for (const emoji of found) {
             const button = new St.Button({style_class: 'tkp-emoji-result', label: emoji, can_focus: false});
