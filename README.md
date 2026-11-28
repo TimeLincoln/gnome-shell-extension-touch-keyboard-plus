@@ -38,9 +38,13 @@ Requires GNOME Shell 51.
 ```bash
 git clone https://github.com/TimeLincoln/gnome-shell-extension-touch-keyboard-plus.git
 cd gnome-shell-extension-touch-keyboard-plus
-glib-compile-schemas schemas
-ln -s "$PWD" ~/.local/share/gnome-shell/extensions/touch-keyboard-plus@timelincoln.github.io
+gnome-extensions pack . --force
+gnome-extensions install --force touch-keyboard-plus@timelincoln.github.io.shell-extension.zip
 ```
+
+This installs a copy. While developing you can link the clone into `~/.local/share/gnome-shell/extensions/`
+instead (after `glib-compile-schemas schemas`), but then **uninstalling the extension deletes the clone's files**:
+GNOME removes the extension's folder recursively, through the link.
 
 Log out and back in (on Wayland, GNOME picks up new extensions and new versions of them only at login), then:
 
@@ -49,7 +53,7 @@ gnome-extensions enable touch-keyboard-plus@timelincoln.github.io
 gnome-extensions prefs touch-keyboard-plus@timelincoln.github.io
 ```
 
-To update: `git pull`, `glib-compile-schemas schemas`, then log out and back in.
+To update: `git pull`, pack and install again as above, then log out and back in.
 
 ## How it works
 
