@@ -7,6 +7,7 @@
 //   Keyboard.prototype._relayout       keyboard height
 //   Keyboard.prototype._setActiveLevel the keyboard's width (fill, or letter key width) and position
 //   Keyboard.prototype._shouldShowEmoji the emoji key, always shown (GNOME's varies by field)
+//   Keyboard.prototype._setCurrentLevelLatched locked capitals shown by the Shift icon only, as on Gboard
 //   Key.prototype._init / _makeKey     symbol hints, the long-press delay, long press types the symbol
 //   Main.keyboard._lastDeviceIsTouchscreen and ._seat (instance fields)
 //                                      when the keyboard is available (the manager's signal handlers are bound
@@ -577,6 +578,15 @@ export default class TouchKeyboardPlus extends Extension {
         // type from a property the keyboard does not set), which rebuilt the keyboard from field to field
         this._injections.overrideMethod(proto, '_shouldShowEmoji', () => function () {
             return true;
+        });
+
+        // Locked capitals show as on Gboard: the Shift keys' icon becomes an arrow with a line under it (GNOME's
+        // caps-lock icon), without GNOME's accent-coloured background
+        this._injections.overrideMethod(proto, '_setCurrentLevelLatched', () => function (layout, latched) {
+            for (const key of layout?.shiftKeys ?? []) {
+                key.setLatched(false);
+                key.iconName = latched ? 'osk-caps-lock-symbolic' : 'osk-shift-symbolic';
+            }
         });
 
         this._injections.overrideMethod(proto, '_setActiveLevel', original => function (...args) {
