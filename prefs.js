@@ -56,7 +56,17 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
         page.add(layout);
 
         const width = new Adw.PreferencesGroup({title: 'Width'});
-        width.add(spinRow(settings, 'key-width', 'Key width', 'Percentage of GNOME\'s key width', 50, 300, 5));
+        for (const [orientation, title] of [['landscape', 'Key width in landscape'], ['portrait', 'Key width in portrait']]) {
+            const row = spinRow(settings, `key-width-${orientation}`, title,
+                'Fill, or a percentage of GNOME\'s key width (100 is GNOME\'s proportions)', 0, 300, 5);
+            row.connect('output', () => {
+                if (row.value !== 0)
+                    return false;
+                row.text = 'Fill';
+                return true;
+            });
+            width.add(row);
+        }
         width.add(spinRow(settings, 'keyboard-width', 'Maximum keyboard width', 'Percentage of the screen width',
             40, 100, 5));
         width.add(choiceRow(settings, 'keyboard-position', 'Position',

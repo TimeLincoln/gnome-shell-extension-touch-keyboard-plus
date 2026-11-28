@@ -281,8 +281,8 @@ export default class TouchKeyboardPlus extends Extension {
             this._applyShowMode();
         } else if (key === 'open-on-focus') {
             this._syncFocusPoll();
-        } else if (['height-landscape', 'height-portrait', 'key-width', 'keyboard-width',
-            'keyboard-position'].includes(key)) {
+        } else if (['height-landscape', 'height-portrait', 'key-width-landscape', 'key-width-portrait',
+            'keyboard-width', 'keyboard-position'].includes(key)) {
             const keyboard = Main.keyboard?.keyboardActor;
             if (keyboard) {
                 keyboard._relayout();
@@ -360,8 +360,9 @@ export default class TouchKeyboardPlus extends Extension {
 
     /**
      * Key width. GNOME keeps the page's proportions (columns:rows), so a key unit is as wide as a row is tall, and
-     * centres the keys. Here the keys' container fills a width worked out the same way and scaled by key-width,
-     * capped at keyboard-width, and placed by margins: its own proportions are switched off.
+     * centres the keys. Here the keys' container fills either the maximum width (key width 0, the default) or a
+     * width worked out GNOME's way and scaled by the key width, capped at keyboard-width, and placed by margins:
+     * its own proportions are switched off.
      */
     _stretch(keyboard) {
         const container = keyboard._aspectContainer;
@@ -374,7 +375,10 @@ export default class TouchKeyboardPlus extends Extension {
         const barHeight = suggestions?.visible ? suggestions.get_preferred_height(-1)[1] : 0;
         const keysHeight = Math.max(1, keyboard.height - barHeight);
         const maxWidth = monitor.width * this._settings.get_int('keyboard-width') / 100;
-        const width = Math.min(maxWidth, keysHeight / rows * columns * this._settings.get_int('key-width') / 100);
+        const percent = this._settings.get_int(monitor.width > monitor.height ? 'key-width-landscape'
+            : 'key-width-portrait');
+        // 0: fill the maximum width (the keyboard's original look); otherwise GNOME's key width scaled
+        const width = percent === 0 ? maxWidth : Math.min(maxWidth, keysHeight / rows * columns * percent / 100);
         const spare = monitor.width - width;
         const position = this._settings.get_string('keyboard-position');
         container.margin_left = position === 'right' ? spare : position === 'left' ? 0 : spare / 2;

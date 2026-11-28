@@ -27,11 +27,17 @@
       <summary>Number pad</summary>
       <description>A 3-column number pad to the right of the letters: off, only in landscape, or always.</description>
     </key>
-    <key name="key-width" type="i">
-      <range min="50" max="300"/>
-      <default>100</default>
-      <summary>Key width (% of GNOME's)</summary>
-      <description>GNOME makes each key as wide as a row is tall. Wider keys spread the keyboard out, up to its maximum width; past that the keys are as wide as fits.</description>
+    <key name="key-width-landscape" type="i">
+      <range min="0" max="300"/>
+      <default>0</default>
+      <summary>Key width in landscape (% of GNOME's, 0 = fill)</summary>
+      <description>0 fills the maximum keyboard width. Otherwise a percentage of GNOME's key width: GNOME makes each key as wide as a row is tall, so 100 is GNOME's own proportions. Keys never spread past the maximum keyboard width.</description>
+    </key>
+    <key name="key-width-portrait" type="i">
+      <range min="0" max="300"/>
+      <default>0</default>
+      <summary>Key width in portrait (% of GNOME's, 0 = fill)</summary>
+      <description>0 fills the maximum keyboard width. Otherwise a percentage of GNOME's key width: GNOME makes each key as wide as a row is tall, so 100 is GNOME's own proportions. Keys never spread past the maximum keyboard width.</description>
     </key>
     <key name="keyboard-width" type="i">
       <range min="40" max="100"/>

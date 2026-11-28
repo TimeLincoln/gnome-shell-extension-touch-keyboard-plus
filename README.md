@@ -12,8 +12,8 @@ GNOME's stock keyboard (they still get the long-press delay).
 - **Android-style layout**: ten-key rows, shift and backspace beside the bottom letter row, and a
   `?123 , emoji space . enter` bottom row.
 - **Number pad** to the right of the letters: off, in landscape only (default), or always.
-- **Size**: height for landscape and portrait; key width as a percentage of GNOME's (100% by default, which is
-  GNOME's own layout); a maximum keyboard width, placed left, centre or right; number pad key width and gap; and
+- **Size**: height for landscape and portrait; key width for landscape and portrait, either filling the width (the
+  default) or a percentage of GNOME's (100% is GNOME's own proportions); a maximum keyboard width, placed left, centre or right; number pad key width and gap; and
   the space between keys.
 - **Emoji key**: GNOME 51 never shows it (it reads the field type from a property the keyboard never sets); it is
   shown again for ordinary text fields, as GNOME intends.
