@@ -22,6 +22,8 @@ GNOME's stock keyboard (they still get the long-press delay).
   GNOME's, placed left, centre or right; height for landscape and portrait; space between keys.
 - **Look**: filled keys, borders only, or labels only (no border or background), and an Android-style bubble
   showing the key being pressed.
+- **Arrow keys repeat when held**, like hardware keys: pressed on touch, released on lift, so apps repeat them at
+  your keyboard repeat settings.
 - **Backspace works in terminals.** It sends a real Backspace key press (held, it repeats). GNOME's asks the field
   to delete text instead, which terminals such as GNOME Console ignore.
 - **One keyboard for every field.** GNOME switches to other layouts for number, phone, email, URL and terminal

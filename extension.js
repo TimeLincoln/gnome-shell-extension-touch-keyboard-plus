@@ -436,8 +436,12 @@ function tabletLevel(level, multipleSources) {
     bottom.push(spaceKey);
     if (language && multipleSources)
         bottom.push(key(language, 1));
-    bottom.push({keyval: '0xff51', iconName: 'go-previous-symbolic', width: 1, leftOffset: 0});
-    bottom.push({keyval: '0xff53', iconName: 'go-next-symbolic', width: 1, leftOffset: 0});
+    // The arrows are held like hardware keys: pressed on touch, released on lift, so apps repeat them
+    const left = {keyval: '0xff51', iconName: 'go-previous-symbolic', width: 1, leftOffset: 0};
+    const right = {keyval: '0xff53', iconName: 'go-next-symbolic', width: 1, leftOffset: 0};
+    tag(left, {holdRepeat: true});
+    tag(right, {holdRepeat: true});
+    bottom.push(left, right);
     if (hide)
         bottom.push(key(hide, 1));
     spaceKey.width = Math.max(2, width - rowWidth(bottom.filter(k => k !== spaceKey)));
@@ -814,6 +818,8 @@ export default class TouchKeyboardPlus extends Extension {
                 this.emit('long-press');
                 if (!main)
                     return;
+                if (this._tkp?.holdRepeat)
+                    return;  // a held arrow: released when the long press ends (releaseHeld)
                 if (this._extendedKeys.length > 0 && !this._hasAction && !this._keyval) {
                     // A character with symbols or accents: the picker types one on release, the key nothing
                     this._tkpLongPressed = true;
@@ -836,6 +842,14 @@ export default class TouchKeyboardPlus extends Extension {
             };
             longPress.connect('end', endAction);
             longPress.connect('cancel', endAction);
+            const releaseHeld = () => {
+                if (!this._tkpHeldKeyval)
+                    return;
+                keyboardOf(this)?._keyboardController?.keyvalRelease(this._tkpHeldKeyval);
+                this._tkpHeldKeyval = 0;
+            };
+            longPress.connect('end', releaseHeld);
+            longPress.connect('cancel', releaseHeld);
             button.add_action(longPress);
 
             if (main) {
@@ -843,15 +857,25 @@ export default class TouchKeyboardPlus extends Extension {
                     if (button.pressed) {
                         this._tkpLongPressed = false;
                         this._tkpActionReleased = false;
+                        if (this._tkp?.holdRepeat && this._keyval && !this._tkpHeldKeyval) {
+                            // Held keys: down now, up on lift; the app repeats it in between
+                            keyboardOf(this)?._keyboardController?.keyvalPress(this._keyval);
+                            this._tkpHeldKeyval = this._keyval;
+                        }
                         if (!this._hasAction && !this._keyval)  // characters only, as on Android
                             showPreview(button, text);
                     } else {
                         hidePreview();
+                        // Not released here: in GNOME 51 the button reports "not pressed" as soon as a long
+                        // press is recognized. The lift releases it: the click (tap) or the long press's end.
                         if (picker?.key === this)  // released: the selected symbol, if no event said so first
                             commitPicker();
                     }
                 });
-                button.connect('destroy', () => hidePreview());
+                button.connect('destroy', () => {
+                    hidePreview();
+                    releaseHeld();
+                });
             }
 
             button.connect('clicked', () => {
@@ -862,6 +886,12 @@ export default class TouchKeyboardPlus extends Extension {
                 if (main && (this._tkpActionHeld || this._tkpActionReleased)) {
                     this._tkpActionReleased = false;
                     endAction();  // released by the long press's end (or here, if the click comes first)
+                    return;
+                }
+                if (main && this._tkp?.holdRepeat) {
+                    releaseHeld();  // pressed and released already (the key is not sent again)
+                    this.emit('released');
+                    this._hideSubkeys();
                     return;
                 }
                 if (this._keyval && button === this.keyButton)
