@@ -1,5 +1,7 @@
 # Touch Keyboard Plus
 
+![Touch Keyboard Plus: Gboard's tablet layout with the number pad, and the long-press symbol picker open on e](screenshot.png)
+
 A GNOME Shell 51 extension that improves the built-in on-screen keyboard instead of replacing it, so language
 switching, the emoji picker, word suggestions and the shell's own text fields keep working.
 
