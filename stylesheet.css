@@ -21,3 +21,57 @@
 .keyboard-key.tkp-numpad-key {
   background-color: rgba(255, 255, 255, 0.16);
 }
+
+/* Key style: borders only */
+#keyboard.tkp-outline .keyboard-key,
+#keyboard.tkp-outline .keyboard-key.default-key,
+#keyboard.tkp-outline .keyboard-key.tkp-numpad-key {
+  background-color: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: none;
+}
+
+#keyboard.tkp-outline .keyboard-key:active,
+#keyboard.tkp-outline .keyboard-key:checked {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+#keyboard.tkp-outline .keyboard-key.default-key:latched {
+  background-color: -st-accent-color;
+  border-color: -st-accent-color;
+}
+
+/* Key style: no border or background, only the labels; pressed and locked keys show in the accent colour */
+#keyboard.tkp-plain .keyboard-key,
+#keyboard.tkp-plain .keyboard-key:hover,
+#keyboard.tkp-plain .keyboard-key:focus,
+#keyboard.tkp-plain .keyboard-key:active,
+#keyboard.tkp-plain .keyboard-key:checked,
+#keyboard.tkp-plain .keyboard-key.default-key,
+#keyboard.tkp-plain .keyboard-key.default-key:hover,
+#keyboard.tkp-plain .keyboard-key.default-key:active,
+#keyboard.tkp-plain .keyboard-key.default-key:checked,
+#keyboard.tkp-plain .keyboard-key.default-key:latched,
+#keyboard.tkp-plain .keyboard-key.tkp-numpad-key {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+#keyboard.tkp-plain .keyboard-key:active,
+#keyboard.tkp-plain .keyboard-key:checked,
+#keyboard.tkp-plain .keyboard-key.default-key:latched {
+  color: -st-accent-color;
+}
+
+/* The pressed key, shown above it */
+.tkp-key-preview {
+  background-color: #55555c;
+  color: #ffffff;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.tkp-key-preview StLabel {
+  font-size: 2.2em;
+}

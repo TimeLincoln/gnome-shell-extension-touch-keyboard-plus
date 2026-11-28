@@ -5,7 +5,7 @@
 //   Keyboard.prototype._updateLayout   builds the key pages from the stock layout JSON, rearranged (Android
 //                                      layout, number pad, long-press symbols)
 //   Keyboard.prototype._relayout       keyboard height
-//   Keyboard.prototype._setActiveLevel key width, and the keyboard's maximum width and position
+//   Keyboard.prototype._setActiveLevel the keyboard's width (fill, or letter key width) and position
 //   Keyboard.prototype._shouldShowEmoji the emoji key: GNOME 51 reads the field's purpose from a property the
 //                                      Keyboard never sets, so it never shows it; GNOME's answer is used once
 //                                      that property is set
@@ -43,6 +43,9 @@ const STOCK_PURPOSES = new Set([
  * Places keys at fractional grid positions, rounding only each key's edges. Clutter.GridLayout (what the stock
  * KeyContainer uses) works in whole columns, so keys narrower or wider than half-key steps would need hundreds of
  * columns, and it gives the pixels left over to the first ones: the keys would grow narrower to the right.
+ *
+ * The number pad is sized on its own: its keys are a percentage of GNOME's key width (a key as wide as a row is
+ * tall), after a gap measured the same way, and the letters take the rest of the width the page is given.
  */
 const KeyGridLayout = GObject.registerClass(
 class KeyGridLayout extends Clutter.LayoutManager {
@@ -52,27 +55,54 @@ class KeyGridLayout extends Clutter.LayoutManager {
         this._cells = new WeakMap();
     }
 
-    /** As Clutter.GridLayout.attach(): adds the key to the page, in any units (KeyContainer passes key units x 2). */
+    /** As Clutter.GridLayout.attach(): adds the key to the page, in grid units (KeyContainer: 2 per key). */
     attach(child, left, top, width, height) {
-        this._cells.set(child, {left, top, width, height});
+        this._cells.set(child, {left, top, width, height, numpad: !!child._tkp?.numpad});
         this._container.add_child(child);
         this.layout_changed();
     }
 
     /** The occupied grid (KeyContainer numbers its rows from 1, so it is measured from the first used one). */
     _extent(container) {
-        let first = Infinity, columns = 0, last = 0, minHeight = 0;
+        let first = Infinity, last = 0, letters = 0, padStart = Infinity, padEnd = 0, minHeight = 0;
         for (const child of container.get_children()) {
             const cell = this._cells.get(child);
             if (!cell)
                 continue;
             first = Math.min(first, cell.top);
-            columns = Math.max(columns, cell.left + cell.width);
             last = Math.max(last, cell.top + cell.height);
+            if (cell.numpad) {
+                padStart = Math.min(padStart, cell.left);
+                padEnd = Math.max(padEnd, cell.left + cell.width);
+            } else {
+                letters = Math.max(letters, cell.left + cell.width);
+            }
             minHeight = Math.max(minHeight, child.get_preferred_height(-1)[0] / cell.height);
         }
-        return first === Infinity ? {first: 0, columns: 0, rows: 0, minHeight: 0}
-            : {first, columns, rows: last - first, minHeight};
+        if (first === Infinity)
+            return {first: 0, rows: 0, letters: 0, padStart: 0, padColumns: 0, minHeight: 0};
+        return {first, rows: last - first, letters, padStart: padEnd ? padStart : 0,
+            padColumns: padEnd ? padEnd - padStart : 0, minHeight};
+    }
+
+    /** Pixels per grid unit: GNOME's (from the height), the number pad's, and the gap before it. */
+    _numpad(extent, height) {
+        const gnome = height / extent.rows;
+        if (!extent.padColumns)
+            return {gnome, unit: 0, gap: 0};
+        const settings = ext?._settings;
+        const unit = gnome * (settings?.get_int('numpad-key-width') ?? 100) / 100;
+        const gap = gnome * 2 * (settings?.get_int('numpad-gap') ?? 40) / 100;  // in keys: 2 grid units each
+        return {gnome, unit, gap};
+    }
+
+    /** The page's width for its height, with letter keys at `percent` of GNOME's key width. */
+    widthFor(height, percent) {
+        const extent = this._extent(this._container);
+        if (!extent.rows)
+            return 0;
+        const {gnome, unit, gap} = this._numpad(extent, height);
+        return extent.letters * gnome * percent / 100 + gap + extent.padColumns * unit;
     }
 
     vfunc_get_preferred_width(container, _forHeight) {
@@ -85,21 +115,25 @@ class KeyGridLayout extends Clutter.LayoutManager {
     }
 
     vfunc_allocate(container, box) {
-        const {first, columns, rows} = this._extent(container);
-        if (!columns || !rows)
+        const extent = this._extent(container);
+        if (!extent.letters || !extent.rows)
             return;
-        const width = box.get_width() / columns;
-        const height = box.get_height() / rows;
+        const height = box.get_height() / extent.rows;
+        const {unit, gap} = this._numpad(extent, box.get_height());
+        const padWidth = extent.padColumns * unit;
+        const letter = Math.max(1, box.get_width() - gap - padWidth) / extent.letters;
+        const padX = extent.letters * letter + gap;
         for (const child of container.get_children()) {
             const cell = this._cells.get(child);
             if (!cell)
                 continue;
-            const x1 = Math.round(cell.left * width);
-            const y1 = Math.round((cell.top - first) * height);
+            const left = cell.numpad ? padX + (cell.left - extent.padStart) * unit : cell.left * letter;
+            const right = cell.numpad ? left + cell.width * unit : (cell.left + cell.width) * letter;
+            const x1 = Math.round(left);
+            const y1 = Math.round((cell.top - extent.first) * height);
             const childBox = new Clutter.ActorBox();
             childBox.set_origin(x1, y1);
-            childBox.set_size(Math.round((cell.left + cell.width) * width) - x1,
-                Math.round((cell.top - first + cell.height) * height) - y1);
+            childBox.set_size(Math.round(right) - x1, Math.round((cell.top - extent.first + cell.height) * height) - y1);
             child.allocate(childBox);
         }
     }
@@ -107,6 +141,37 @@ class KeyGridLayout extends Clutter.LayoutManager {
 
 let ext = null;  // the enabled extension, read by the patched methods
 let pendingTag = null;  // the tag of the Key being constructed (Key._init calls _makeKey for its own button)
+let preview = null;  // the pressed-key bubble, shared by all keys
+
+/** Shows the pressed-key bubble above `button` with `text` (Android's key preview). */
+function showPreview(button, text) {
+    if (!text || !ext?._settings.get_boolean('key-preview') || !button.mapped)
+        return;
+    if (!preview) {
+        preview = new St.Bin({
+            style_class: 'tkp-key-preview',
+            child: new St.Label({x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}),
+        });
+        Main.layoutManager.addTopChrome(preview, {affectsInputRegion: false});
+    }
+    const [x, y] = button.get_transformed_position();
+    const [width, height] = button.get_transformed_size();
+    const previewWidth = Math.max(width, height) * 1.1;
+    const previewHeight = height * 1.4;
+    preview.child.text = text;
+    preview.set_size(previewWidth, previewHeight);
+    preview.set_position(Math.round(x + (width - previewWidth) / 2), Math.round(Math.max(0, y - previewHeight - 6)));
+    preview.show();
+}
+
+function hidePreview() {
+    preview?.hide();
+}
+
+function destroyPreview() {
+    preview?.destroy();
+    preview = null;
+}
 
 function loadModel(name) {
     try {
@@ -201,12 +266,11 @@ function androidLevel(level, multipleSources) {
 }
 
 /** Changes a stock layout model as the settings ask. */
-function transformModel(model, {android, hints, numpad, numpadWidth, numpadGap, multipleSources}) {
+function transformModel(model, {hints, numpad, multipleSources}) {
     for (const level of model.levels) {
         if (level.level !== 'default' && level.level !== 'shift')
             continue;
-        if (android)
-            androidLevel(level, multipleSources);
+        androidLevel(level, multipleSources);
         if (hints) {
             level.rows.slice(0, 3).forEach((row, index) => {
                 row.filter(isCharacter).filter(k => k.strings[0] !== ',' && k.strings[0] !== '.')
@@ -216,20 +280,16 @@ function transformModel(model, {android, hints, numpad, numpadWidth, numpadGap, 
         if (numpad && level.rows.length === 4) {
             const width = Math.max(...level.rows.map(rowWidth));
             level.rows.forEach((row, index) => {
-                const digits = index < 3 ? NUMPAD[index].map(d => ({strings: [d], width: numpadWidth}))
-                    : [{strings: ['0'], width: 2 * numpadWidth}, {strings: ['.'], width: numpadWidth}];
-                digits[0].leftOffset = width - rowWidth(row) + numpadGap;
+                // Sized and spaced by KeyGridLayout, independently of the letter keys
+                const digits = index < 3 ? NUMPAD[index].map(d => ({strings: [d]}))
+                    : [{strings: ['0'], width: 2}, {strings: ['.']}];
+                digits[0].leftOffset = width - rowWidth(row);
                 digits.forEach(key => tag(key, {numpad: true}));
                 row.push(...digits);
             });
         }
     }
     return model;
-}
-
-function landscape() {
-    const monitor = Main.layoutManager.keyboardMonitor;
-    return !monitor || monitor.width > monitor.height;
 }
 
 export default class TouchKeyboardPlus extends Extension {
@@ -263,6 +323,9 @@ export default class TouchKeyboardPlus extends Extension {
         const container = Main.keyboard?.keyboardActor?._aspectContainer;
         if (container)
             container.margin_left = container.margin_right = 0;
+        destroyPreview();
+        Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-outline');
+        Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-plain');
         this._rebuild();  // the stock keys again
         this._settings = null;
         ext = null;
@@ -279,10 +342,15 @@ export default class TouchKeyboardPlus extends Extension {
     _onSettingChanged(key) {
         if (key === 'show-mode') {
             this._applyShowMode();
-        } else if (key === 'open-on-focus') {
             this._syncFocusPoll();
-        } else if (['height-landscape', 'height-portrait', 'key-width-landscape', 'key-width-portrait',
-            'keyboard-width', 'keyboard-position'].includes(key)) {
+        } else if (key === 'key-preview') {
+            hidePreview();
+        } else if (key === 'key-style') {
+            const keyboard = Main.keyboard?.keyboardActor;
+            if (keyboard)
+                this._applyKeyStyle(keyboard);
+        } else if (['height-landscape', 'height-portrait', 'fill-width', 'key-width',
+            'keyboard-position'].includes(key)) {
             const keyboard = Main.keyboard?.keyboardActor;
             if (keyboard) {
                 keyboard._relayout();
@@ -324,12 +392,12 @@ export default class TouchKeyboardPlus extends Extension {
             const monitor = Main.layoutManager.keyboardMonitor;
             if (!monitor)
                 return;
-            // A rotation changes whether the landscape-only number pad is shown
-            if (this._tkpLandscape !== undefined && this._tkpLandscape !== landscape() &&
-                self._settings.get_string('number-pad') === 'landscape') {
-                this._tkpLandscape = landscape();
+            // A rotation changes whether a landscape-only number pad is shown
+            const landscape = monitor.width > monitor.height;
+            if (this._tkpLandscape !== undefined && this._tkpLandscape !== landscape &&
+                self._settings.get_boolean('numpad-enabled') &&
+                self._settings.get_string('numpad-orientation') === 'landscape')
                 this._updateKeys();
-            }
             const [minHeight] = this.get_preferred_height(-1);
             const percent = monitor.width > monitor.height
                 ? self._settings.get_int('height-landscape') : self._settings.get_int('height-portrait');
@@ -359,10 +427,10 @@ export default class TouchKeyboardPlus extends Extension {
     }
 
     /**
-     * Key width. GNOME keeps the page's proportions (columns:rows), so a key unit is as wide as a row is tall, and
-     * centres the keys. Here the keys' container fills either the maximum width (key width 0, the default) or a
-     * width worked out GNOME's way and scaled by the key width, capped at keyboard-width, and placed by margins:
-     * its own proportions are switched off.
+     * The keyboard's width. Filling: the screen's, the letters taking what the number pad and its gap (their own
+     * widths) leave. Otherwise letter keys at a percentage of GNOME's key width (GNOME keeps the page's
+     * columns:rows, so a key is as wide as a row is tall), never past the screen, placed by margins. The keys'
+     * container's own proportions are switched off.
      */
     _stretch(keyboard) {
         const container = keyboard._aspectContainer;
@@ -370,21 +438,33 @@ export default class TouchKeyboardPlus extends Extension {
         const page = keyboard._currentPage;
         if (!container || !monitor || !page)
             return;
-        const [columns, rows] = page.getRatio();
         const suggestions = keyboard._suggestions;
         const barHeight = suggestions?.visible ? suggestions.get_preferred_height(-1)[1] : 0;
         const keysHeight = Math.max(1, keyboard.height - barHeight);
-        const maxWidth = monitor.width * this._settings.get_int('keyboard-width') / 100;
-        const percent = this._settings.get_int(monitor.width > monitor.height ? 'key-width-landscape'
-            : 'key-width-portrait');
-        // 0: fill the maximum width (the keyboard's original look); otherwise GNOME's key width scaled
-        const width = percent === 0 ? maxWidth : Math.min(maxWidth, keysHeight / rows * columns * percent / 100);
+        let width = monitor.width;  // fill: the letters take what the number pad and its gap leave
+        if (!this._settings.get_boolean('fill-width')) {
+            const percent = this._settings.get_int('key-width');
+            const [columns, rows] = page.getRatio();
+            const natural = page.layout_manager instanceof KeyGridLayout
+                ? page.layout_manager.widthFor(keysHeight, percent) : keysHeight / rows * columns * percent / 100;
+            width = Math.min(monitor.width, natural);
+        }
         const spare = monitor.width - width;
         const position = this._settings.get_string('keyboard-position');
         container.margin_left = position === 'right' ? spare : position === 'left' ? 0 : spare / 2;
         container.margin_right = spare - container.margin_left;
         container._ratio = 1e4;
         container.queue_relayout();
+    }
+
+    _applyKeyStyle(keyboard) {
+        const style = this._settings.get_string('key-style');
+        for (const [name, className] of [['outline', 'tkp-outline'], ['plain', 'tkp-plain']]) {
+            if (style === name)
+                keyboard.add_style_class_name(className);
+            else
+                keyboard.remove_style_class_name(className);
+        }
     }
 
     _capture(keyboard) {
@@ -406,18 +486,17 @@ export default class TouchKeyboardPlus extends Extension {
             original.call(keyboard, groupName, purpose);
             return;
         }
-        const numpad = this._settings.get_string('number-pad');
-        keyboard._tkpLandscape = landscape();
         let multipleSources = false;
         try {
             multipleSources = Object.keys(InputSourceManager.getInputSourceManager().inputSources).length > 1;
         } catch {}
+        const monitor = Main.layoutManager.keyboardMonitor;
+        keyboard._tkpLandscape = !monitor || monitor.width > monitor.height;
+        this._applyKeyStyle(keyboard);
         transformModel(model, {
-            android: this._settings.get_boolean('android-layout'),
             hints: this.hints,
-            numpad: numpad === 'always' || (numpad === 'landscape' && keyboard._tkpLandscape),
-            numpadWidth: this._settings.get_int('numpad-key-width') / 100,
-            numpadGap: this._settings.get_int('numpad-gap') / 100,
+            numpad: this._settings.get_boolean('numpad-enabled') &&
+                (keyboard._tkpLandscape || this._settings.get_string('numpad-orientation') === 'both'),
             multipleSources,
         });
 
@@ -505,8 +584,11 @@ export default class TouchKeyboardPlus extends Extension {
                     // Only the symbol: type it now, as Android does (the release then types nothing)
                     this._tkpLongPressed = true;
                     this.emit('commit', hint);
+                    if (preview?.visible)
+                        preview.child.text = hint;
                 } else if (this._extendedKeys.length > 0) {
                     this._tkpLongPressed = !this._hasAction && !this._keyval;  // a character: not typed on release
+                    hidePreview();  // the popup takes its place
                     this._ensureExtendedKeysPopup();
                     this._showSubkeys();
                 }
@@ -515,9 +597,15 @@ export default class TouchKeyboardPlus extends Extension {
 
             if (main) {
                 button.connect('notify::pressed', () => {
-                    if (button.pressed)
+                    if (button.pressed) {
                         this._tkpLongPressed = false;
+                        if (!this._hasAction && !this._keyval)  // characters only, as on Android
+                            showPreview(button, text);
+                    } else {
+                        hidePreview();
+                    }
                 });
+                button.connect('destroy', () => hidePreview());
             }
 
             button.connect('clicked', () => {
@@ -576,7 +664,8 @@ export default class TouchKeyboardPlus extends Extension {
     }
 
     _syncFocusPoll() {
-        const wanted = this._settings.get_boolean('open-on-focus');
+        // Opening on focus is part of the tablet and always modes; GNOME's own (touch) is left as it is
+        const wanted = this._settings.get_string('show-mode') !== 'touch';
         if (wanted && !this._focusPoll) {
             this._focusPoll = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FOCUS_POLL_MS, () => {
                 this._checkFocus();

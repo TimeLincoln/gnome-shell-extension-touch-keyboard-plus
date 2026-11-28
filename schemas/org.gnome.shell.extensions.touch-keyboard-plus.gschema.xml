@@ -12,38 +12,21 @@
       <summary>Long press for symbols and numbers</summary>
       <description>Shows a symbol or number in the corner of the letter keys; holding the key types it.</description>
     </key>
-    <key name="android-layout" type="b">
+    <key name="fill-width" type="b">
       <default>true</default>
-      <summary>Android-style layout</summary>
-      <description>Ten-key rows, shift and backspace beside the bottom letter row, and a ?123 , emoji space . enter bottom row.</description>
+      <summary>Fill the width</summary>
+      <description>The letter keys spread across the screen beside the number pad (with its own width and gap). Off: the letter keys have the key width below, and the keyboard is placed by keyboard-position.</description>
     </key>
-    <key name="number-pad" type="s">
-      <choices>
-        <choice value="off"/>
-        <choice value="landscape"/>
-        <choice value="always"/>
-      </choices>
-      <default>'landscape'</default>
-      <summary>Number pad</summary>
-      <description>A 3-column number pad to the right of the letters: off, only in landscape, or always.</description>
-    </key>
-    <key name="key-width-landscape" type="i">
-      <range min="0" max="300"/>
-      <default>0</default>
-      <summary>Key width in landscape (% of GNOME's, 0 = fill)</summary>
-      <description>0 fills the maximum keyboard width. Otherwise a percentage of GNOME's key width: GNOME makes each key as wide as a row is tall, so 100 is GNOME's own proportions. Keys never spread past the maximum keyboard width.</description>
-    </key>
-    <key name="key-width-portrait" type="i">
-      <range min="0" max="300"/>
-      <default>0</default>
-      <summary>Key width in portrait (% of GNOME's, 0 = fill)</summary>
-      <description>0 fills the maximum keyboard width. Otherwise a percentage of GNOME's key width: GNOME makes each key as wide as a row is tall, so 100 is GNOME's own proportions. Keys never spread past the maximum keyboard width.</description>
-    </key>
-    <key name="keyboard-width" type="i">
-      <range min="40" max="100"/>
+    <key name="key-width" type="i">
+      <range min="50" max="300"/>
       <default>100</default>
-      <summary>Maximum keyboard width (% of the screen)</summary>
-      <description>The keys never spread wider than this. Narrower keyboards are easier to reach with the thumbs on a large screen.</description>
+      <summary>Letter key width (% of GNOME's)</summary>
+      <description>Used when fill-width is off. GNOME makes each key as wide as a row is tall; 100 is its own size. The keys never spread past the screen's width.</description>
+    </key>
+    <key name="numpad-enabled" type="b">
+      <default>true</default>
+      <summary>Number pad</summary>
+      <description>A 3-column number pad to the right of the letters.</description>
     </key>
     <key name="keyboard-position" type="s">
       <choices>
@@ -52,17 +35,42 @@
         <choice value="right"/>
       </choices>
       <default>'center'</default>
-      <summary>Where the keys sit when they do not fill the screen's width</summary>
+      <summary>Where the keyboard sits when fill-width is off</summary>
+    </key>
+    <key name="numpad-orientation" type="s">
+      <choices>
+        <choice value="landscape"/>
+        <choice value="both"/>
+      </choices>
+      <default>'landscape'</default>
+      <summary>When the number pad is shown</summary>
+      <description>landscape: only in landscape, where there is room beside the letters; both: also in portrait.</description>
     </key>
     <key name="numpad-key-width" type="i">
       <range min="50" max="200"/>
       <default>100</default>
-      <summary>Number pad key width (% of a letter key)</summary>
+      <summary>Number pad key width (% of GNOME's key width)</summary>
+      <description>GNOME makes each key as wide as a row is tall. The letter key width does not change it.</description>
     </key>
     <key name="numpad-gap" type="i">
       <range min="0" max="200"/>
       <default>40</default>
-      <summary>Gap before the number pad (% of a letter key)</summary>
+      <summary>Gap before the number pad (% of GNOME's key width)</summary>
+    </key>
+    <key name="key-style" type="s">
+      <choices>
+        <choice value="filled"/>
+        <choice value="outline"/>
+        <choice value="plain"/>
+      </choices>
+      <default>'filled'</default>
+      <summary>Key style</summary>
+      <description>filled: GNOME's key backgrounds; outline: only the keys' borders; plain (labels only): no border or background, only the labels (pressed and locked keys show in the accent colour).</description>
+    </key>
+    <key name="key-preview" type="b">
+      <default>true</default>
+      <summary>Show the pressed key</summary>
+      <description>While a character key is held, a bubble above it shows the character, as on Android.</description>
     </key>
     <key name="key-spacing" type="i">
       <range min="0" max="16"/>
@@ -86,13 +94,8 @@
         <choice value="always"/>
       </choices>
       <default>'tablet'</default>
-      <summary>When the keyboard is available</summary>
-      <description>touch: only after touching the screen (GNOME's default); tablet: in tablet mode, whatever was used to tap the field; always: also in laptop mode.</description>
-    </key>
-    <key name="open-on-focus" type="b">
-      <default>true</default>
-      <summary>Open when a text field gets focus</summary>
-      <description>Opens the keyboard whenever an application's text field gets focus (by tapping, clicking or Tab), even if the application does not ask for it. Hiding the keyboard keeps it hidden until the focus moves to another field.</description>
+      <summary>When the keyboard shows</summary>
+      <description>touch: GNOME's own behaviour, only after touching the screen. tablet: in tablet mode, whenever a text field gets focus, however it was tapped or reached. always: the same, also in laptop mode. Hiding the keyboard lasts until focus moves to another field.</description>
     </key>
   </schema>
 </schemalist>
