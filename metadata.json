@@ -4,6 +4,5 @@
   "description": "Improves GNOME's on-screen keyboard (US English layout): long press for symbols and numbers with a configurable delay, Gboard's tablet layout, an optional number pad, adjustable height, and showing the keyboard when a text field gets focus in tablet mode.",
   "shell-version": ["51"],
   "url": "https://github.com/TimeLincoln/gnome-shell-extension-touch-keyboard-plus",
-  "settings-schema": "org.gnome.shell.extensions.touch-keyboard-plus",
-  "version": 1
+  "settings-schema": "org.gnome.shell.extensions.touch-keyboard-plus"
 }

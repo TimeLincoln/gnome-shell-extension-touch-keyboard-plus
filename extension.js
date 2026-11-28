@@ -34,7 +34,6 @@ const HINTS = [
     ['*', '"', "'", ':', ';', '!', '?'],
 ];
 const NUMPAD = [['7', '8', '9'], ['4', '5', '6'], ['1', '2', '3']];
-const FOCUS_POLL_MS = 300;
 
 /**
  * Places keys at fractional grid positions, rounding only each key's edges. Clutter.GridLayout (what the stock
@@ -188,12 +187,29 @@ function keyboardOf(key) {
     return keyboard;
 }
 
+// One-off main loop sources, removed by disable() if they have not run yet
+const pendingSources = new Set();
+
+function addPendingIdle(callback) {
+    const id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        pendingSources.delete(id);
+        callback();
+        return GLib.SOURCE_REMOVE;
+    });
+    pendingSources.add(id);
+}
+
+function removePendingSources() {
+    for (const id of pendingSources)
+        GLib.source_remove(id);
+    pendingSources.clear();
+}
+
 /** Latches (true) or releases (false) the shift level, after the keyboard's own handler for the key has run. */
 function setCapsLock(keyboard, on) {
-    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+    addPendingIdle(() => {
         keyboard._setActiveLevel(on ? 'shift' : 'default');
         keyboard._setLatched(on);
-        return GLib.SOURCE_REMOVE;
     });
 }
 
@@ -471,19 +487,18 @@ export default class TouchKeyboardPlus extends Extension {
         this._patchKeyboard();
         this._applyShowMode();
         this._settings.connectObject('changed', (_settings, key) => this._onSettingChanged(key), this);
-        this._focusPoll = 0;
+        this._focusIdle = 0;
+        this._watchingFocus = false;
         this._lastFocus = null;
         this._lastFocused = false;
-        this._syncFocusPoll();
+        this._syncFocusWatch();
         this._rebuild();
     }
 
     disable() {
         this._settings.disconnectObject(this);
-        if (this._focusPoll) {
-            GLib.source_remove(this._focusPoll);
-            this._focusPoll = 0;
-        }
+        this._stopFocusWatch();
+        removePendingSources();
         this._restoreShowMode();
         this._injections.clear();
         this._injections = null;
@@ -510,7 +525,7 @@ export default class TouchKeyboardPlus extends Extension {
     _onSettingChanged(key) {
         if (key === 'show-mode') {
             this._applyShowMode();
-            this._syncFocusPoll();
+            this._syncFocusWatch();
         } else if (key === 'key-preview') {
             hidePreview();
         } else if (key === 'key-style') {
@@ -856,19 +871,54 @@ export default class TouchKeyboardPlus extends Extension {
         manager._syncEnabled();
     }
 
-    _syncFocusPoll() {
-        // Opening on focus is part of the tablet and always modes; GNOME's own (touch) is left as it is
+    /**
+     * Opening on focus is part of the tablet and always modes (GNOME's own, touch, is left as it is). GNOME's input
+     * method records the focused text field in its _currentFocus property on every focus in and out (its signals
+     * depend on IBus running); the property is watched, and each change checks the focus once, when idle.
+     */
+    _syncFocusWatch() {
         const wanted = this._settings.get_string('show-mode') !== 'touch';
-        if (wanted && !this._focusPoll) {
-            this._focusPoll = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FOCUS_POLL_MS, () => {
-                this._checkFocus();
-                return GLib.SOURCE_CONTINUE;
+        const method = Main.inputMethod;
+        if (wanted && !this._watchingFocus && method) {
+            let value = method._currentFocus;
+            Object.defineProperty(method, '_currentFocus', {
+                configurable: true,
+                enumerable: true,
+                get: () => value,
+                set: focus => {
+                    value = focus;
+                    this._queueFocusCheck();
+                },
             });
-            GLib.Source.set_name_by_id(this._focusPoll, '[touch-keyboard-plus] focus');
-        } else if (!wanted && this._focusPoll) {
-            GLib.source_remove(this._focusPoll);
-            this._focusPoll = 0;
+            this._watchingFocus = true;
+        } else if (!wanted && this._watchingFocus) {
+            this._stopFocusWatch();
         }
+    }
+
+    _stopFocusWatch() {
+        const method = Main.inputMethod;
+        if (this._watchingFocus && method) {
+            const value = method._currentFocus;
+            delete method._currentFocus;
+            method._currentFocus = value;
+        }
+        this._watchingFocus = false;
+        if (this._focusIdle) {
+            GLib.source_remove(this._focusIdle);
+            this._focusIdle = 0;
+        }
+    }
+
+    _queueFocusCheck() {
+        if (this._focusIdle)
+            return;
+        this._focusIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._focusIdle = 0;
+            this._checkFocus();
+            return GLib.SOURCE_REMOVE;
+        });
+        GLib.Source.set_name_by_id(this._focusIdle, '[touch-keyboard-plus] focus');
     }
 
     /** Opens the keyboard when an application's text field gains focus; hiding it lasts until the focus moves. */

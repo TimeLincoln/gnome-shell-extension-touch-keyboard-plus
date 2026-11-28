@@ -60,7 +60,10 @@ It patches GNOME Shell's own keyboard (`js/ui/keyboard.js`); `extension.js` list
 - `Key._makeKey` adds the symbol label, the long-press delay, the pressed-key bubble and the symbol picker. The
   picker follows the recognized long press's latest point event: in GNOME 51 the rest of the touch goes to that
   gesture only.
-- The keyboard manager's `_lastDeviceIsTouchscreen` and touch-mode check decide when the keyboard is available.
+- The keyboard manager's `_lastDeviceIsTouchscreen` and touch-mode check decide when the keyboard is available,
+  and a watch on the input method's focused field (set on every focus in and out, IBus or not) opens it when a
+  field gains focus. It sees the fields GNOME's own keyboard sees: apps that do not use Wayland's text input
+  (X11 apps, some Electron apps) are not covered.
 
 The private classes (`Key`, `KeyContainer`, `AspectContainer`) are taken from a live keyboard. Disabling the
 extension restores all of it. It relies on GNOME Shell internals, so each GNOME release needs checking:
