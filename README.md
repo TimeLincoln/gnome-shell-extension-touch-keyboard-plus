@@ -3,11 +3,14 @@
 A GNOME Shell 51 extension that improves the built-in on-screen keyboard instead of replacing it, so language
 switching, the emoji picker, word suggestions and the shell's own text fields keep working.
 
+For now it changes only the **US English** layout. Other input sources, and US variants such as Dvorak, keep
+GNOME's stock keyboard (they still get the long-press delay).
+
 - **Long press for symbols and numbers.** Letter keys show a symbol in the corner, as on Gboard: q–p give 1–0, the
   middle row `@ # $ _ & - + ( )`, the bottom row `* " ' : ; ! ?`. Holding a key types its symbol; keys with accents
   open their popup with the symbol first. The delay is configurable (50–1500 ms).
 - **Android-style layout**: ten-key rows, shift and backspace beside the bottom letter row, and a
-  `?123 , emoji space . enter` bottom row. Works with any layout that has GNOME's usual four rows.
+  `?123 , emoji space . enter` bottom row.
 - **Number pad** to the right of the letters: off, in landscape only (default), or always.
 - **Height** for landscape and portrait, as a percentage of the screen, and **full-width keys**.
 - **Showing on focus**: in tablet mode (default), the keyboard opens when a text field gets focus, however it was

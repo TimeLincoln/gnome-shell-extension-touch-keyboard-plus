@@ -49,20 +49,6 @@ function loadModel(name) {
     }
 }
 
-/** The stock layout for an input source, as Keyboard._updateLayout picks it. */
-function groupModel(groupName) {
-    const groups = [groupName];
-    if (groupName.includes('+'))
-        groups.push(groupName.replace(/\+.*/, ''));
-    groups.push('us');
-    for (const group of groups) {
-        const model = loadModel(group);
-        if (model)
-            return model;
-    }
-    return null;
-}
-
 function rowWidth(row) {
     return row.reduce((sum, key) => sum + (key.leftOffset ?? 0) + (key.width ?? 1), 0);
 }
@@ -311,7 +297,8 @@ export default class TouchKeyboardPlus extends Extension {
     }
 
     _buildLayout(keyboard, groupName, purpose, original) {
-        const model = STOCK_PURPOSES.has(purpose) ? null : groupModel(groupName);
+        // Only US English is in scope for now: other layouts (and US variants such as Dvorak) stay stock
+        const model = groupName === 'us' && !STOCK_PURPOSES.has(purpose) ? loadModel('us') : null;
         if (!model) {
             original.call(keyboard, groupName, purpose);
             return;
