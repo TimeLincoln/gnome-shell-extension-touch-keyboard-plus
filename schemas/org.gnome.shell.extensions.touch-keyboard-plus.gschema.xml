@@ -67,6 +67,11 @@
       <summary>Key style</summary>
       <description>filled: GNOME's key backgrounds; outline: only the keys' borders; plain (labels only): no border or background, only the labels (pressed and locked keys show in the accent colour).</description>
     </key>
+    <key name="recent-emoji" type="as">
+      <default>[]</default>
+      <summary>Recently used emoji</summary>
+      <description>Most recent first; shown as the emoji panel's first section.</description>
+    </key>
     <key name="key-preview" type="b">
       <default>true</default>
       <summary>Show the pressed key</summary>

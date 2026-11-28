@@ -25,6 +25,9 @@ GNOME's stock keyboard (they still get the long-press delay).
 - **Emoji search**, as on Gboard: a search bar on the emoji panel. While searching, the letter keys type into
   the query, results update as you type and scroll with a finger drag (by name, and by keyword from IBus's emoji dictionary when installed:
   "happy" finds 😀), tapping one inserts it, Enter inserts the first, and ← returns to the emoji panel.
+- **Recently used emoji** as the emoji panel's first section (🕘), the 32 most recent, kept across restarts; the
+  panel's category buttons are a flat tab bar with the current category highlighted (GNOME 51 never highlights
+  it: its signal declares the category label as an integer).
 - **Arrow keys repeat when held**, like hardware keys: pressed on touch, released on lift, so apps repeat them at
   your keyboard repeat settings.
 - **Backspace works in terminals.** It sends a real Backspace key press (held, it repeats). GNOME's asks the field

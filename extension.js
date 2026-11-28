@@ -613,6 +613,77 @@ class EmojiSearch {
             if (!keyboard.visible)
                 this.exit(false);
         }, this);
+
+        // GNOME marks the current category's tab from the 'page-changed' signal, whose first argument is
+        // declared as an integer but given the category's label (a string), so it never matches: take the
+        // category from the pager instead.
+        const selection = keyboard._emojiSelection;
+        if (selection) {
+            selection._onPageChanged = function (_sectionLabel, page, nPages) {
+                const pager = this._emojiPager;
+                const current = pager._pages?.[pager._curPage]?.section;
+                this._curPage = page;
+                this._pageIndicator.setNPages(nPages);
+                this._updateIndicatorPosition();
+                for (const section of this._sections)
+                    section.button?.setLatched(section === current);
+            };
+        }
+
+        // Recently used: every emoji inserted from the panel (variants too) or from the search
+        this._recentSection = null;
+        keyboard._emojiSelection?.connectObject('emoji-selected', (_selection, emoji) => recordRecentEmoji(emoji), this);
+    }
+
+    /**
+     * Shows the recently used emoji as the panel's first section (🕘), updated when the panel opens rather than
+     * while it is shown, so emoji do not move under the finger. Absent until an emoji has been used.
+     */
+    refreshRecents() {
+        const selection = this._keyboard._emojiSelection;
+        const pager = selection?._emojiPager;
+        if (!selection || !pager || !selection._sections)
+            return;
+        const recent = ext?._settings.get_strv('recent-emoji') ?? [];
+        const present = this._recentSection && selection._sections[0] === this._recentSection;
+        if (!recent.length && !present)
+            return;
+        if (!recent.length) {
+            selection._sections.shift();
+            this._recentSection = null;
+        } else {
+            this._recentSection ??= {first: null, label: '\u{1F558}'};
+            this._recentSection.keys = recent.map(label => ({label, variants: []}));
+            if (!present)
+                selection._sections.unshift(this._recentSection);
+        }
+        if (!present || !recent.length)
+            this._rebuildSectionTabs();
+        if (pager._nCols)
+            pager._initPagingInfo();
+        pager._curPage = null;  // so the page is drawn again, from the first section
+    }
+
+    /** The bottom row has a tab per section: built again when the recent section comes or goes. */
+    _rebuildSectionTabs() {
+        const selection = this._keyboard._emojiSelection;
+        selection._bottomRow?.destroy();
+        selection._bottomRow = selection._createBottomRow();
+        const ratio = this._keyboard._currentPage?.getRatio();
+        if (ratio)
+            selection.setRatio(...ratio);
+    }
+
+    _removeRecents() {
+        const selection = this._keyboard._emojiSelection;
+        if (!this._recentSection || selection?._sections?.[0] !== this._recentSection)
+            return;
+        selection._sections.shift();
+        this._recentSection = null;
+        this._rebuildSectionTabs();
+        if (selection._emojiPager._nCols)
+            selection._emojiPager._initPagingInfo();
+        selection._emojiPager._curPage = null;
     }
 
     _adjustment() {
@@ -668,6 +739,7 @@ class EmojiSearch {
 
     _pick(emoji) {
         realCommit?.call(this._keyboard._keyboardController, emoji, null)?.catch?.(console.error);
+        recordRecentEmoji(emoji);
     }
 
     _update() {
@@ -696,9 +768,24 @@ class EmojiSearch {
     destroy() {
         this.exit(false);
         this._keyboard.disconnectObject(this);
+        this._keyboard._emojiSelection?.disconnectObject(this);
+        this._removeRecents();
+        if (this._keyboard._emojiSelection)
+            delete this._keyboard._emojiSelection._onPageChanged;  // GNOME's own again
         this._bar.destroy();
         this._strip.destroy();
     }
+}
+
+const MAX_RECENT_EMOJI = 32;
+
+function recordRecentEmoji(emoji) {
+    // The panel's labels end with the emoji presentation selector (U+FE0F), the search's do not
+    emoji = emoji?.replace(/\uFE0F$/, '');
+    if (!ext || !emoji)
+        return;
+    const recent = ext._settings.get_strv('recent-emoji').filter(e => e !== emoji);
+    ext._settings.set_strv('recent-emoji', [emoji, ...recent].slice(0, MAX_RECENT_EMOJI));
 }
 
 function ensureEmojiSearch(keyboard) {
@@ -817,6 +904,8 @@ export default class TouchKeyboardPlus extends Extension {
         this._injections.overrideMethod(proto, '_setEmojiActive', original => function (active) {
             if (this._tkpSearch?.active && !this._tkpSearchSwitching)
                 this._tkpSearch.exit(false);
+            if (active && !this._emojiActive)
+                this._tkpSearch?.refreshRecents();  // before the panel is shown (it opens on its first page)
             original.call(this, active);
         });
 

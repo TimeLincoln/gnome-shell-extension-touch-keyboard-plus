@@ -169,3 +169,25 @@
   color: rgba(255, 255, 255, 0.55);
   padding: 0 8px;
 }
+
+/* Emoji panel: the bottom row is a flat tab bar (ABC, a tab per category, hide), the current category
+   marked with an accent tint and underline, as on Gboard. More specific than the key styles above. */
+#keyboard .emoji-panel .key-container .keyboard-key,
+#keyboard .emoji-panel .key-container .keyboard-key.default-key {
+  background-color: transparent;
+  border: none;
+  border-radius: 8px 8px 0 0;
+  box-shadow: none;
+  color: #ffffff;
+}
+
+#keyboard .emoji-panel .key-container .keyboard-key:hover,
+#keyboard .emoji-panel .key-container .keyboard-key:active,
+#keyboard .emoji-panel .key-container .keyboard-key.default-key:active {
+  background-color: rgba(255, 255, 255, 0.10);
+}
+
+#keyboard .emoji-panel .key-container .keyboard-key:latched {
+  background-color: st-transparentize(-st-accent-color, 0.75);
+  border-bottom: 3px solid -st-accent-color;
+}
