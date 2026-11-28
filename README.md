@@ -22,6 +22,8 @@ GNOME's stock keyboard (they still get the long-press delay).
   GNOME's, placed left, centre or right; height for landscape and portrait; space between keys.
 - **Look**: filled keys, borders only, or labels only (no border or background), and an Android-style bubble
   showing the key being pressed.
+- **Backspace works in terminals.** It sends a real Backspace key press (held, it repeats). GNOME's asks the field
+  to delete text instead, which terminals such as GNOME Console ignore.
 - **One keyboard for every field.** GNOME switches to other layouts for number, phone, email, URL and terminal
   fields, and shows the emoji key only in some; here the same keys, emoji key included, serve every field, and
   moving between fields does not rebuild them.
@@ -59,6 +61,7 @@ It patches GNOME Shell's own keyboard (`js/ui/keyboard.js`); `extension.js` list
 - `_relayout` sets the height, `_setActiveLevel` the width and position (as inline style margins, which St keeps
   when it recalculates styles), and `_setCurrentLevelLatched` how locked capitals look.
 - `_shouldShowEmoji` always shows the emoji key (GNOME's varies by field, and GNOME 51's never shows it).
+- `KeyboardController.toggleDelete` makes Backspace a real key press.
 - `Key._makeKey` adds the symbol label, the long-press delay, the pressed-key bubble and the symbol picker. The
   picker follows the recognized long press's latest point event: in GNOME 51 the rest of the touch goes to that
   gesture only.
