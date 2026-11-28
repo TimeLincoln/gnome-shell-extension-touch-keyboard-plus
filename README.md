@@ -48,7 +48,7 @@ Run a headless shell with its own settings, data and runtime folders, and the ex
 folder:
 
 ```bash
-T=$(mktemp -d)
+T=$(mktemp -d /tmp/tkp.XXXX)  # short: a Wayland socket path must fit in 108 bytes
 mkdir -p "$T/runtime" "$T/data/gnome-shell/extensions" && chmod 700 "$T/runtime"
 ln -s "$PWD" "$T/data/gnome-shell/extensions/touch-keyboard-plus@timelincoln.github.io"
 env -u WAYLAND_DISPLAY -u DISPLAY XDG_RUNTIME_DIR="$T/runtime" XDG_CONFIG_HOME="$T/config" \
