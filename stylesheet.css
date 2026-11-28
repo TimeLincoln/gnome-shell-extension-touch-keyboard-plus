@@ -29,6 +29,12 @@
   color: #ffffff;
 }
 
+/* Locked capitals: Shift and Caps Lock in the accent colour */
+#keyboard .keyboard-key.default-key:latched {
+  background-color: -st-accent-color;
+  color: #ffffff;
+}
+
 /* Key style: borders only */
 #keyboard.tkp-outline .keyboard-key,
 #keyboard.tkp-outline .keyboard-key.default-key,
@@ -43,6 +49,11 @@
   background-color: rgba(255, 255, 255, 0.18);
 }
 
+#keyboard.tkp-outline .keyboard-key.default-key:latched {
+  background-color: -st-accent-color;
+  border-color: -st-accent-color;
+}
+
 /* Key style: no border or background, only the labels; pressed and locked keys show in the accent colour */
 #keyboard.tkp-plain .keyboard-key,
 #keyboard.tkp-plain .keyboard-key:hover,
@@ -53,6 +64,7 @@
 #keyboard.tkp-plain .keyboard-key.default-key:hover,
 #keyboard.tkp-plain .keyboard-key.default-key:active,
 #keyboard.tkp-plain .keyboard-key.default-key:checked,
+#keyboard.tkp-plain .keyboard-key.default-key:latched,
 #keyboard.tkp-plain .keyboard-key.tkp-numpad-key {
   background-color: transparent;
   border: none;
@@ -60,7 +72,8 @@
 }
 
 #keyboard.tkp-plain .keyboard-key:active,
-#keyboard.tkp-plain .keyboard-key:checked {
+#keyboard.tkp-plain .keyboard-key:checked,
+#keyboard.tkp-plain .keyboard-key.default-key:latched {
   color: -st-accent-color;
 }
 
