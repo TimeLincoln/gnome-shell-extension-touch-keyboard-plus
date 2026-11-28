@@ -12,6 +12,8 @@
 //   Keyboard.prototype._setCurrentLevelLatched locked capitals: Shift and Caps Lock in the accent colour
 //   Key.prototype._init / _makeKey     symbol hints, the long-press delay, long press types the symbol
 //   KeyboardController.prototype.toggleDelete  Backspace as a real key press (GNOME's is ignored by some terminals)
+//   KeyboardController.prototype.commit / keyvalPress / keyvalRelease  typing into the emoji search while it is open
+//   Keyboard.prototype._setEmojiActive  ends the emoji search when the panels switch
 //   Main.keyboard._lastDeviceIsTouchscreen and ._seat (instance fields)
 //                                      when the keyboard is available (the manager's signal handlers are bound
 //                                      to the original _syncEnabled, so it is these it consults that change)
@@ -482,6 +484,206 @@ function transformModel(model, {hints, numpad, multipleSources}) {
     return model;
 }
 
+// ---- emoji search (Gboard-style): a search bar on the emoji panel; typing filters by name and keyword --------
+
+const IBUS_EMOJI_DICT = '/usr/share/ibus/dicts/emoji-en.dict';
+const MAX_RESULTS = 60;
+let emojiIndex = null;  // [{char, name, keywords: [lowercase words], order}]
+
+/**
+ * The emoji the picker offers (GNOME's list, its order), with keywords from IBus's English emoji dictionary
+ * (CLDR annotations: "happy" finds 😀) when it is installed. Skin-tone variants are left out.
+ */
+function loadEmojiIndex() {
+    if (emojiIndex)
+        return emojiIndex;
+    const order = new Map();
+    const names = new Map();
+    try {
+        const file = Gio.File.new_for_uri('resource:///org/gnome/shell/osk-layouts/emoji.json');
+        const [, contents] = file.load_contents(null);
+        for (const entry of JSON.parse(new TextDecoder().decode(contents))) {
+            if (entry.name.includes('skin tone'))
+                continue;
+            order.set(entry.char, order.size);
+            names.set(entry.char, entry.name);
+        }
+    } catch (e) {
+        console.warn(`Touch Keyboard Plus: no emoji list: ${e.message}`);
+    }
+    const keywords = new Map();
+    try {
+        const [, bytes] = Gio.File.new_for_path(IBUS_EMOJI_DICT).load_contents(null);
+        const root = GLib.Variant.new_from_bytes(new GLib.VariantType('(sqv)'), new GLib.Bytes(bytes), false);
+        const list = root.get_child_value(2).get_variant();
+        for (let i = 0; i < list.n_children(); i++) {
+            // ('IBusEmojiData', a{sv}, emoji, n, keyword 1 … keyword n, description, category)
+            const fields = list.get_child_value(i).get_variant().deepUnpack();
+            const count = fields[3];
+            keywords.set(fields[2], fields.slice(4, 4 + count).map(k => `${k}`.toLowerCase()));
+        }
+    } catch (e) {
+        console.debug(`Touch Keyboard Plus: no IBus emoji keywords (${e.message}); searching names only`);
+    }
+    emojiIndex = [...order.keys()].map(char => ({
+        char,
+        name: names.get(char).toLowerCase(),
+        keywords: keywords.get(char) ?? [],
+        order: order.get(char),
+    }));
+    return emojiIndex;
+}
+
+function searchEmoji(query) {
+    const text = query.trim().toLowerCase();
+    if (!text)
+        return [];
+    const tokens = text.split(/\s+/);
+    const words = entry => [...entry.name.split(/[^\p{L}\p{N}]+/u), ...entry.keywords];
+    const results = [];
+    for (const entry of loadEmojiIndex()) {
+        const all = words(entry);
+        if (!tokens.every(token => all.some(word => word.startsWith(token))))
+            continue;
+        // exact keyword or name first, then names starting with the query, then the rest
+        const score = entry.keywords.includes(text) || entry.name === text ? 0 : entry.name.startsWith(text) ? 1 : 2;
+        results.push([score, entry.order, entry.char]);
+    }
+    results.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    return results.slice(0, MAX_RESULTS).map(r => r[2]);
+}
+
+let realCommit = null;  // the keyboard controller's own commit (set by _patchController)
+
+/** The search bar on a keyboard's emoji panel, and the search strip shown above the letter keys while searching. */
+class EmojiSearch {
+    constructor(keyboard) {
+        this._keyboard = keyboard;
+        this.active = false;
+        this._query = '';
+
+        this._bar = new St.Button({
+            style_class: 'tkp-emoji-search-bar', x_expand: true, can_focus: false,
+            child: new St.Label({text: '\u{1F50D}  Search emoji', x_align: Clutter.ActorAlign.START}),
+        });
+        this._bar.connect('clicked', () => this.enter());
+        keyboard._emojiSelection?._pagerBox?.insert_child_at_index(this._bar, 0);
+
+        this._strip = new St.BoxLayout({style_class: 'tkp-emoji-search-strip', visible: false, x_expand: true});
+        const back = new St.Button({
+            style_class: 'tkp-emoji-search-back', can_focus: false,
+            child: new St.Icon({icon_name: 'go-previous-symbolic'}),
+        });
+        back.connect('clicked', () => this.exit(true));
+        this._field = new St.Label({style_class: 'tkp-emoji-search-field', y_align: Clutter.ActorAlign.CENTER});
+        this._results = new St.BoxLayout({style_class: 'tkp-emoji-search-results'});
+        const scroll = new St.ScrollView({
+            x_expand: true,
+            hscrollbar_policy: St.PolicyType.EXTERNAL,
+            vscrollbar_policy: St.PolicyType.NEVER,
+            child: this._results,
+        });
+        this._strip.add_child(back);
+        this._strip.add_child(this._field);
+        this._strip.add_child(scroll);
+        if (keyboard._suggestions)
+            keyboard.insert_child_above(this._strip, keyboard._suggestions);
+        else
+            keyboard.insert_child_at_index(this._strip, 0);
+
+        keyboard.connectObject('visibility-changed', () => {
+            if (!keyboard.visible)
+                this.exit(false);
+        }, this);
+    }
+
+    get stripHeight() {
+        return this._strip.visible ? this._strip.get_preferred_height(-1)[1] : 0;
+    }
+
+    enter() {
+        this.active = true;
+        this._query = '';
+        this._switching(() => this._keyboard._setEmojiActive(false));
+        this._keyboard._setActiveLevel('default');
+        this._strip.show();
+        this._update();
+    }
+
+    exit(toEmojiPanel) {
+        if (!this.active)
+            return;
+        this.active = false;
+        this._strip.hide();
+        if (toEmojiPanel)
+            this._switching(() => this._keyboard._setEmojiActive(true));
+    }
+
+    _switching(callback) {
+        this._keyboard._tkpSearchSwitching = true;
+        try {
+            callback();
+        } finally {
+            this._keyboard._tkpSearchSwitching = false;
+        }
+    }
+
+    type(text) {
+        this._query += text;
+        this._update();
+    }
+
+    backspace() {
+        this._query = [...this._query].slice(0, -1).join('');
+        this._update();
+    }
+
+    pickFirst() {
+        const first = this._results.get_first_child();
+        if (first)
+            this._pick(first.label);
+    }
+
+    _pick(emoji) {
+        realCommit?.call(this._keyboard._keyboardController, emoji, null)?.catch?.(console.error);
+    }
+
+    _update() {
+        if (this._query) {
+            this._field.text = `${this._query}▏`;
+            this._field.remove_style_pseudo_class('empty');
+        } else {
+            this._field.text = 'Search emoji';
+            this._field.add_style_pseudo_class('empty');
+        }
+        this._results.destroy_all_children();
+        const found = searchEmoji(this._query);
+        for (const emoji of found) {
+            const button = new St.Button({style_class: 'tkp-emoji-result', label: emoji, can_focus: false});
+            button.connect('clicked', () => this._pick(emoji));
+            this._results.add_child(button);
+        }
+        if (this._query && !found.length)
+            this._results.add_child(new St.Label({style_class: 'tkp-emoji-search-none', text: 'No emoji found',
+                y_align: Clutter.ActorAlign.CENTER}));
+    }
+
+    destroy() {
+        this.exit(false);
+        this._keyboard.disconnectObject(this);
+        this._bar.destroy();
+        this._strip.destroy();
+    }
+}
+
+function ensureEmojiSearch(keyboard) {
+    if (!keyboard._tkpSearch && keyboard._emojiSelection) {
+        keyboard._tkpSearch = new EmojiSearch(keyboard);
+        if (keyboard._keyboardController)
+            keyboard._keyboardController._tkpSearch = keyboard._tkpSearch;
+    }
+}
+
 export default class TouchKeyboardPlus extends Extension {
     enable() {
         ext = this;
@@ -512,6 +714,14 @@ export default class TouchKeyboardPlus extends Extension {
         Main.keyboard?.keyboardActor?._aspectContainer?.set_style(null);
         closePicker();
         destroyPreview();
+        const keyboardActor = Main.keyboard?.keyboardActor;
+        if (keyboardActor?._tkpSearch) {
+            keyboardActor._tkpSearch.destroy();
+            delete keyboardActor._tkpSearch;
+            if (keyboardActor._keyboardController)
+                delete keyboardActor._keyboardController._tkpSearch;
+        }
+        realCommit = null;
         Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-outline');
         Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-plain');
         this._rebuild();  // the stock keys again
@@ -575,6 +785,14 @@ export default class TouchKeyboardPlus extends Extension {
                     return;
             }
             self._buildLayout(this, groupName, purpose, original);
+            ensureEmojiSearch(this);
+        });
+
+        // The emoji key (or anything else) switching panels while searching ends the search
+        this._injections.overrideMethod(proto, '_setEmojiActive', original => function (active) {
+            if (this._tkpSearch?.active && !this._tkpSearchSwitching)
+                this._tkpSearch.exit(false);
+            original.call(this, active);
         });
 
         this._injections.overrideMethod(proto, '_relayout', original => function () {
@@ -634,7 +852,8 @@ export default class TouchKeyboardPlus extends Extension {
         if (!container || !monitor || !page)
             return;
         const suggestions = keyboard._suggestions;
-        const barHeight = suggestions?.visible ? suggestions.get_preferred_height(-1)[1] : 0;
+        const barHeight = (suggestions?.visible ? suggestions.get_preferred_height(-1)[1] : 0) +
+            (keyboard._tkpSearch?.stripHeight ?? 0);
         const keysHeight = Math.max(1, keyboard.height - barHeight);
         let width = monitor.width;  // fill: the letters take what the number pad and its gap leave
         if (!this._settings.get_boolean('fill-width')) {
@@ -684,7 +903,37 @@ export default class TouchKeyboardPlus extends Extension {
      * are terminals; terminals that do not (GNOME Console, for one) ignore that request.
      */
     _patchController(proto) {
+        // While the emoji search is active, typing edits its query instead of going to the application
+        this._injections.overrideMethod(proto, 'commit', original => {
+            realCommit = original;
+            return function (text, modifiers) {
+                if (this._tkpSearch?.active) {
+                    this._tkpSearch.type(text);
+                    return Promise.resolve();
+                }
+                return original.call(this, text, modifiers);
+            };
+        });
+        this._injections.overrideMethod(proto, 'keyvalPress', original => function (keyval) {
+            if (this._tkpSearch?.active) {
+                if (keyval === Clutter.KEY_Return || keyval === Clutter.KEY_KP_Enter)
+                    this._tkpSearch.pickFirst();
+                return;  // arrows, Tab: nothing to do in the query
+            }
+            original.call(this, keyval);
+        });
+        this._injections.overrideMethod(proto, 'keyvalRelease', original => function (keyval) {
+            if (this._tkpSearch?.active)
+                return;
+            original.call(this, keyval);
+        });
+
         this._injections.overrideMethod(proto, 'toggleDelete', () => function (enabled) {
+            if (this._tkpSearch?.active) {
+                if (enabled)
+                    this._tkpSearch.backspace();
+                return;
+            }
             if (this._deleteEnabled === enabled)
                 return;
             this._deleteEnabled = enabled;
