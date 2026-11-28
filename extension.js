@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright 2026 TimeLincoln. Adapts code from GNOME Shell's ui/keyboard.js (GPL-2.0-or-later).
 // Touch Keyboard Plus: improves GNOME Shell's own on-screen keyboard (ui/keyboard.js) instead of replacing it,
 // so language switching, the emoji picker, suggestions and the shell's own text fields keep working.
 //
