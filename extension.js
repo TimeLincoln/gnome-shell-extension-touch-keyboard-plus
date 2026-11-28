@@ -11,10 +11,11 @@
 //   Keyboard.prototype._shouldShowEmoji the emoji key, always shown (GNOME's varies by field)
 //   Keyboard.prototype._setCurrentLevelLatched locked capitals: Shift and Caps Lock in the accent colour
 //   Key.prototype._init / _makeKey     symbol hints, the long-press delay, long press types the symbol
+//   KeyboardController.prototype.toggleDelete  Backspace as a real key press (GNOME's is ignored by some terminals)
 //   Main.keyboard._lastDeviceIsTouchscreen and ._seat (instance fields)
 //                                      when the keyboard is available (the manager's signal handlers are bound
 //                                      to the original _syncEnabled, so it is these it consults that change)
-// Key, KeyContainer and AspectContainer are not exported; they are taken from a live keyboard's actors.
+// Key, KeyContainer, AspectContainer and KeyboardController are not exported; they are taken from a live keyboard's actors.
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -669,6 +670,29 @@ export default class TouchKeyboardPlus extends Extension {
         this._containerClass = page.constructor;
         this._keyClass = key.constructor;
         this._patchKey(this._keyClass.prototype);
+        if (keyboard._keyboardController)
+            this._patchController(keyboard._keyboardController.constructor.prototype);
+    }
+
+    /**
+     * Backspace sends a real BackSpace key press (held: repeated like a hardware key). GNOME instead asks the
+     * focused field to delete the text before the cursor, falling back to a key press only for fields that say they
+     * are terminals; terminals that do not (GNOME Console, for one) ignore that request.
+     */
+    _patchController(proto) {
+        this._injections.overrideMethod(proto, 'toggleDelete', () => function (enabled) {
+            if (this._deleteEnabled === enabled)
+                return;
+            this._deleteEnabled = enabled;
+            this._timesDeleted = 0;
+            if (enabled) {
+                this.keyvalPress(Clutter.KEY_BackSpace);
+                this._backspacePressed = true;
+            } else if (this._backspacePressed) {
+                this.keyvalRelease(Clutter.KEY_BackSpace);
+                delete this._backspacePressed;
+            }
+        });
     }
 
     _buildLayout(keyboard, groupName, purpose, original) {
@@ -797,14 +821,28 @@ export default class TouchKeyboardPlus extends Extension {
                 } else if (this._extendedKeys.length > 0) {
                     this._ensureExtendedKeysPopup();
                     this._showSubkeys();
+                } else if (this._hasAction) {
+                    // Backspace repeating, Shift locking: the keyboard ends these on the key's 'released', which
+                    // comes from the click, and in GNOME 51 a recognized long press cancels the click
+                    this._tkpActionHeld = true;
                 }
             });
+            const endAction = () => {
+                if (!this._tkpActionHeld)
+                    return;
+                this._tkpActionHeld = false;
+                this._tkpActionReleased = true;  // in case a click still follows: it must not release again
+                this.emit('released');
+            };
+            longPress.connect('end', endAction);
+            longPress.connect('cancel', endAction);
             button.add_action(longPress);
 
             if (main) {
                 button.connect('notify::pressed', () => {
                     if (button.pressed) {
                         this._tkpLongPressed = false;
+                        this._tkpActionReleased = false;
                         if (!this._hasAction && !this._keyval)  // characters only, as on Android
                             showPreview(button, text);
                     } else {
@@ -819,6 +857,11 @@ export default class TouchKeyboardPlus extends Extension {
             button.connect('clicked', () => {
                 if (main && this._tkpLongPressed) {
                     this._tkpLongPressed = false;
+                    return;
+                }
+                if (main && (this._tkpActionHeld || this._tkpActionReleased)) {
+                    this._tkpActionReleased = false;
+                    endAction();  // released by the long press's end (or here, if the click comes first)
                     return;
                 }
                 if (this._keyval && button === this.keyButton)
