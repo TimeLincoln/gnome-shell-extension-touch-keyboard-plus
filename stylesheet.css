@@ -75,3 +75,24 @@
 .tkp-key-preview StLabel {
   font-size: 2.2em;
 }
+
+/* Long-press symbol picker: the selected symbol is typed on release */
+.tkp-picker {
+  background-color: #55555c;
+  border-radius: 12px;
+  padding: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.tkp-picker-item {
+  border-radius: 8px;
+}
+
+.tkp-picker-item:selected {
+  background-color: -st-accent-color;
+}
+
+.tkp-picker-cell {
+  font-size: 1.6em;
+  color: #ffffff;
+}

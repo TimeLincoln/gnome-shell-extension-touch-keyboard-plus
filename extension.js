@@ -152,7 +152,7 @@ function showPreview(button, text) {
             style_class: 'tkp-key-preview',
             child: new St.Label({x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}),
         });
-        Main.layoutManager.addTopChrome(preview, {affectsInputRegion: false});
+        addOverlay(preview);
     }
     const [x, y] = button.get_transformed_position();
     const [width, height] = button.get_transformed_size();
@@ -161,6 +161,7 @@ function showPreview(button, text) {
     preview.child.text = text;
     preview.set_size(previewWidth, previewHeight);
     preview.set_position(Math.round(x + (width - previewWidth) / 2), Math.round(Math.max(0, y - previewHeight - 6)));
+    Main.layoutManager.uiGroup.set_child_above_sibling(preview, null);
     preview.show();
 }
 
@@ -171,6 +172,127 @@ function hidePreview() {
 function destroyPreview() {
     preview?.destroy();
     preview = null;
+}
+
+/**
+ * Puts an overlay (the pressed-key bubble, the symbol picker) above everything. Not chrome: chrome is part of the
+ * shell's input region, and these only show while a key is held, which already has the input.
+ */
+function addOverlay(actor) {
+    Main.layoutManager.uiGroup.add_child(actor);
+}
+
+// ---- the long-press symbol picker (Android): the first symbol is selected, sliding selects another, releasing
+// types the selected one
+
+let picker = null;  // {actor, cells, strings, selected, key, destroyId}
+
+
+function openPicker(key, button, strings, gesture) {
+    closePicker();
+    hidePreview();
+    const page = key.get_parent();
+    const [bx, by] = button.get_transformed_position();
+    const [bw, bh] = button.get_transformed_size();
+    // A cell is GNOME's key size (a key as wide as a row is tall), whatever the key width setting
+    const cell = page?._nRows ? page.height / page._nRows : bh;
+    const actor = new St.BoxLayout({style_class: 'tkp-picker'});
+    const cells = strings.map(text => {
+        const label = new St.Label({
+            text, style_class: 'tkp-picker-cell',
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+        });
+        const box = new St.Bin({style_class: 'tkp-picker-item', child: label, width: cell, height: bh});
+        actor.add_child(box);
+        return box;
+    });
+    addOverlay(actor);
+    const [, width] = actor.get_preferred_width(-1);
+    const [, height] = actor.get_preferred_height(-1);
+    const monitor = Main.layoutManager.keyboardMonitor ?? Main.layoutManager.primaryMonitor;
+    // The first cell above the key, the others to its right; to its left where the screen ends
+    let x = bx + (bw - cell) / 2;
+    if (x + width > monitor.x + monitor.width)
+        x = bx + (bw + cell) / 2 - width;
+    x = Math.max(monitor.x, Math.min(x, monitor.x + monitor.width - width));
+    actor.set_position(Math.round(x), Math.round(Math.max(monitor.y, by - height - 6)));
+    Main.layoutManager.uiGroup.set_child_above_sibling(actor, null);
+    // The first symbol nearest the key: reversed when the row extends to the left
+    const reversed = x + width / 2 < bx + bw / 2 && strings.length > 1;
+    if (reversed) {
+        for (const box of [...cells].reverse())
+            actor.set_child_above_sibling(box, null);
+    }
+    // Sliding to another symbol must not cancel the press (its threshold is restored when the picker closes)
+    picker = {actor, cells, strings, selected: -1, key, gesture, threshold: gesture.get_cancel_threshold()};
+    gesture.set_cancel_threshold(-1);
+    selectCell(0);
+    picker.destroyId = key.connect('destroy', () => closePicker());
+    // GNOME 51 gives the rest of the touch to the recognized long press only (not to the key or the stage, and a
+    // gesture's per-point callbacks cannot be written in JavaScript), so its point is followed while it lasts
+    picker.endIds = ['end', 'cancel'].map(name => gesture.connect(name, () => {
+        if (name === 'end')
+            commitPicker();
+        else
+            closePicker();
+    }));
+    picker.pollId = GLib.timeout_add(GLib.PRIORITY_HIGH, 16, () => {
+        if (!picker)
+            return GLib.SOURCE_REMOVE;
+        if (gesture.get_n_points() === 0) {  // released, in case no signal said so
+            commitPicker();
+            return GLib.SOURCE_REMOVE;
+        }
+        // The point's latest event (its coordinates getters are not introspectable)
+        const [x] = gesture.get_point_event(0)?.get_coords() ?? [];
+        if (typeof x === 'number')
+            selectCell(cellAt(x));
+        return GLib.SOURCE_CONTINUE;
+    });
+}
+
+function selectCell(index) {
+    if (!picker || index === picker.selected)
+        return;
+    picker.cells[picker.selected]?.remove_style_pseudo_class('selected');
+    picker.selected = index;
+    picker.cells[index].add_style_pseudo_class('selected');
+}
+
+/** The cell under (or nearest to) the finger's x. */
+function cellAt(x) {
+    let nearest = 0, distance = Infinity;
+    picker.cells.forEach((box, index) => {
+        const [left] = box.get_transformed_position();
+        const [width] = box.get_transformed_size();
+        const d = x < left ? left - x : x > left + width ? x - left - width : 0;
+        if (d < distance) {
+            distance = d;
+            nearest = index;
+        }
+    });
+    return nearest;
+}
+
+/** Types the selected symbol (the key's own release types nothing: _tkpLongPressed). */
+function commitPicker() {
+    if (!picker)
+        return;
+    const {key, strings, selected} = picker;
+    closePicker();
+    key.emit('commit', strings[selected]);
+}
+
+function closePicker() {
+    if (!picker)
+        return;
+    if (picker.pollId)
+        GLib.source_remove(picker.pollId);
+    picker.gesture.set_cancel_threshold(picker.threshold);
+    picker.endIds.forEach(id => picker.gesture.disconnect(id));
+    picker.key.disconnect(picker.destroyId);
+    picker.actor.destroy();
+    picker = null;
 }
 
 function loadModel(name) {
@@ -323,6 +445,7 @@ export default class TouchKeyboardPlus extends Extension {
         const container = Main.keyboard?.keyboardActor?._aspectContainer;
         if (container)
             container.margin_left = container.margin_right = 0;
+        closePicker();
         destroyPreview();
         Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-outline');
         Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-plain');
@@ -580,15 +703,11 @@ export default class TouchKeyboardPlus extends Extension {
                 this.emit('long-press');
                 if (!main)
                     return;
-                if (hint && this._extendedKeys.length === 1) {
-                    // Only the symbol: type it now, as Android does (the release then types nothing)
+                if (this._extendedKeys.length > 0 && !this._hasAction && !this._keyval) {
+                    // A character with symbols or accents: the picker types one on release, the key nothing
                     this._tkpLongPressed = true;
-                    this.emit('commit', hint);
-                    if (preview?.visible)
-                        preview.child.text = hint;
+                    openPicker(this, button, this._extendedKeys, longPress);
                 } else if (this._extendedKeys.length > 0) {
-                    this._tkpLongPressed = !this._hasAction && !this._keyval;  // a character: not typed on release
-                    hidePreview();  // the popup takes its place
                     this._ensureExtendedKeysPopup();
                     this._showSubkeys();
                 }
@@ -603,6 +722,8 @@ export default class TouchKeyboardPlus extends Extension {
                             showPreview(button, text);
                     } else {
                         hidePreview();
+                        if (picker?.key === this)  // released: the selected symbol, if no event said so first
+                            commitPicker();
                     }
                 });
                 button.connect('destroy', () => hidePreview());
