@@ -436,9 +436,7 @@ export default class TouchKeyboardPlus extends Extension {
         this._injections = null;
         this._keyClass = null;
         this._containerClass = null;
-        const container = Main.keyboard?.keyboardActor?._aspectContainer;
-        if (container)
-            container.margin_left = container.margin_right = 0;
+        Main.keyboard?.keyboardActor?._aspectContainer?.set_style(null);
         closePicker();
         destroyPreview();
         Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-outline');
@@ -562,8 +560,10 @@ export default class TouchKeyboardPlus extends Extension {
         }
         const spare = monitor.width - width;
         const position = this._settings.get_string('keyboard-position');
-        container.margin_left = position === 'right' ? spare : position === 'left' ? 0 : spare / 2;
-        container.margin_right = spare - container.margin_left;
+        const left = position === 'right' ? spare : position === 'left' ? 0 : spare / 2;
+        // As inline style: St sets an actor's margins from its style whenever the style is recalculated (a key
+        // press can cause that), so margins set directly were reset to 0 and the keys went full width
+        container.set_style(`margin-left: ${Math.round(left)}px; margin-right: ${Math.round(spare - left)}px;`);
         container._ratio = 1e4;
         container.queue_relayout();
     }
