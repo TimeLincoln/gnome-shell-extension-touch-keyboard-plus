@@ -5,7 +5,7 @@ switching, the emoji picker, word suggestions and the shell's own text fields ke
 
 - **Long press for symbols and numbers.** Letter keys show a symbol in the corner, as on Gboard: q–p give 1–0, the
   middle row `@ # $ _ & - + ( )`, the bottom row `* " ' : ; ! ?`. Holding a key types its symbol; keys with accents
-  open their popup with the symbol first. The delay is configurable.
+  open their popup with the symbol first. The delay is configurable (50–1500 ms).
 - **Android-style layout**: ten-key rows, shift and backspace beside the bottom letter row, and a
   `?123 , emoji space . enter` bottom row. Works with any layout that has GNOME's usual four rows.
 - **Number pad** to the right of the letters: off, in landscape only (default), or always.

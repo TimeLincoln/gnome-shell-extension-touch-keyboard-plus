@@ -2,7 +2,7 @@
 <schemalist>
   <schema id="org.gnome.shell.extensions.touch-keyboard-plus" path="/org/gnome/shell/extensions/touch-keyboard-plus/">
     <key name="long-press-delay" type="i">
-      <range min="150" max="1500"/>
+      <range min="50" max="1500"/>
       <default>350</default>
       <summary>Long-press delay (ms)</summary>
       <description>How long a key must be held before its symbol, accents, shift lock or delete repeat start.</description>

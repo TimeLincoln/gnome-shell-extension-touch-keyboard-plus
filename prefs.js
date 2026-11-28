@@ -44,7 +44,7 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
             'Shows the symbol in the corner of each letter key; hold the key to type it'));
         keys.add(spinRow(settings, 'long-press-delay', 'Long-press delay',
             'Milliseconds before a held key types its symbol, shows accents, locks shift or repeats delete',
-            150, 1500, 25));
+            50, 1500, 25));
         page.add(keys);
 
         const layout = new Adw.PreferencesGroup({title: 'Layout'});
