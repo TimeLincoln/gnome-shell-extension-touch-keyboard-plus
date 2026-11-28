@@ -10,8 +10,9 @@ GNOME's stock keyboard (they still get the long-press delay).
   middle row `@ # $ _ & - + ( )`, the bottom row `* " ' : ; ! ?`. Holding a key opens a row with its symbol first
   and then its accents, the first selected; sliding left or right selects another, and releasing types the
   selected one. The cells are GNOME's key size whatever the key width. The delay is configurable (50–1500 ms).
-- **Android-style layout**: ten-key rows, shift and backspace beside the bottom letter row, and a
-  `?123 , emoji space . enter` bottom row.
+- **Gboard's tablet layout**, with Gboard's key widths: Tab and Backspace around the top letter row, Caps Lock and
+  a pill-shaped Enter around the middle one, Shift on both sides of the bottom one with `,` and `.` after `m`, and
+  `?123 emoji space ← → hide` below. Caps Lock latches; tapping Shift twice also locks capitals.
 - **Number pad** to the right of the letters, in landscape only (default) or also in portrait, with its own key
   width and gap.
 - **Size**: the letter keys fill the width beside the number pad (default), or have a key width as a percentage of

@@ -2,7 +2,7 @@
 // so language switching, the emoji picker, suggestions and the shell's own text fields keep working.
 //
 // Hooks (all restored by disable()):
-//   Keyboard.prototype._updateLayout   builds the key pages from the stock layout JSON, rearranged (Android
+//   Keyboard.prototype._updateLayout   builds the key pages from the stock layout JSON, rearranged (Gboard tablet
 //                                      layout, number pad, long-press symbols)
 //   Keyboard.prototype._relayout       keyboard height
 //   Keyboard.prototype._setActiveLevel the keyboard's width (fill, or letter key width) and position
@@ -176,6 +176,47 @@ function addOverlay(actor) {
     Main.layoutManager.uiGroup.add_child(actor);
 }
 
+const DOUBLE_TAP_US = 400 * 1000;
+
+function keyboardOf(key) {
+    let keyboard = key.get_parent();
+    while (keyboard && !(keyboard instanceof KeyboardUI.Keyboard))
+        keyboard = keyboard.get_parent();
+    return keyboard;
+}
+
+/** Latches (true) or releases (false) the shift level, after the keyboard's own handler for the key has run. */
+function setCapsLock(keyboard, on) {
+    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        keyboard._setActiveLevel(on ? 'shift' : 'default');
+        keyboard._setLatched(on);
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+/** Caps Lock: latches the shift level, or releases it (GNOME's caps key shifts only once). */
+function toggleCapsLock(key) {
+    const keyboard = keyboardOf(key);
+    if (keyboard)
+        setCapsLock(keyboard, !keyboard._latched);
+}
+
+/** Shift: a second tap within DOUBLE_TAP_US latches it as Caps Lock, as on Android; a tap releases it again. */
+function onShiftTap(key) {
+    const keyboard = keyboardOf(key);
+    if (!keyboard)
+        return;
+    const now = GLib.get_monotonic_time();
+    if (keyboard._latched) {
+        keyboard._tkpShiftTap = 0;  // the keyboard's own handler releases it
+    } else if (now - (keyboard._tkpShiftTap ?? 0) < DOUBLE_TAP_US) {
+        keyboard._tkpShiftTap = 0;
+        setCapsLock(keyboard, true);
+    } else {
+        keyboard._tkpShiftTap = now;
+    }
+}
+
 // ---- the long-press symbol picker (Android): the first symbol is selected, sliding selects another, releasing
 // types the selected one
 
@@ -322,10 +363,17 @@ function addHint(key, hint) {
 }
 
 /**
- * Rearranges a letter level (default, shift) of a stock layout into the Android shape. Returns its width in key
- * units, or 0 if the layout is not the usual 4-row shape (it is then left as it is).
+ * Rearranges a letter level (default, shift) of GNOME's US layout into Gboard's tablet layout (Gboard 12.3+), with
+ * its key widths measured from Gboard (every row 12.5 keys):
+ *
+ *   Tab  q w e r t y u i o p  Backspace
+ *   Caps  a s d f g h j k l  Enter
+ *   Shift  z x c v b n m , .  Shift
+ *   ?123  emoji  space  [language]  left  right  hide
+ *
+ * Returns its width in key units, or 0 if the level is not the usual 4-row shape (it is then left as it is).
  */
-function androidLevel(level, multipleSources) {
+function tabletLevel(level, multipleSources) {
     const rows = level.rows;
     if (rows.length !== 4)
         return 0;
@@ -344,38 +392,40 @@ function androidLevel(level, multipleSources) {
     const isPunctuation = k => isCharacter(k) && (k.strings[0] === ',' || k.strings[0] === '.');
     const comma = find(k => isCharacter(k) && k.strings[0] === ',');
     const period = find(k => isCharacter(k) && k.strings[0] === '.');
-
     const letters = rows.slice(0, 3).map(row => row.filter(k => isCharacter(k) && !isPunctuation(k) &&
                                                          k.strings[0] !== ' '));
-    const width = Math.max(10, letters[0].length, letters[1].length, letters[2].length + 3);
-    const strip = k => ({...k, width: 1, leftOffset: 0});
-    const centered = row => {
-        const keys = row.map(strip);
-        if (keys.length)
-            keys[0].leftOffset = (width - keys.length) / 2;
-        return keys;
+    const key = (k, width) => ({...k, width, leftOffset: 0});
+    const width = Math.max(12.5, letters[0].length + 2.5, letters[1].length + 3.5, letters[2].length + 5.5);
+
+    const tab = {keyval: '0xff09', label: '\u21e5', width: 1.25, leftOffset: 0};
+    // Caps Lock latches the shift level (GNOME's own caps key only shifts once); tagged for _patchKey
+    const caps = {action: 'levelSwitch', iconName: 'osk-caps-lock-symbolic', level: shift.level, width: 1.5,
+        leftOffset: 0};
+    tag(caps, {capsLock: true});
+    const enterKey = key(enter, 0);
+    tag(enterKey, {className: 'tkp-enter-key'});
+    const row = (first, middle, last) => {
+        last.width = width - first.width - middle.length;
+        return [first, ...middle.map(k => key(k, 1)), last];
     };
-    const side = (width - letters[2].length) / 2;
-    const bottom = [{...symbols, width: 1.5, leftOffset: 0}];
-    if (comma)
-        bottom.push({...comma, width: 1, leftOffset: 0});
+    const punctuation = [comma, period].filter(Boolean);
+    const bottom = [key(symbols, 1.5)];
     if (emoji)
-        bottom.push({...emoji, width: 1, leftOffset: 0});
-    const spaceKey = {...space, leftOffset: 0};
+        bottom.push(key(emoji, 1.5));
+    const spaceKey = key(space, 0);
     bottom.push(spaceKey);
-    if (period)
-        bottom.push({...period, width: 1, leftOffset: 0});
     if (language && multipleSources)
-        bottom.push({...language, width: 1, leftOffset: 0});
+        bottom.push(key(language, 1));
+    bottom.push({keyval: '0xff51', iconName: 'go-previous-symbolic', width: 1, leftOffset: 0});
+    bottom.push({keyval: '0xff53', iconName: 'go-next-symbolic', width: 1, leftOffset: 0});
     if (hide)
-        bottom.push({...hide, width: 1, leftOffset: 0});
-    bottom.push({...enter, width: 1.5, leftOffset: 0});
+        bottom.push(key(hide, 1));
     spaceKey.width = Math.max(2, width - rowWidth(bottom.filter(k => k !== spaceKey)));
 
     level.rows = [
-        centered(letters[0]),
-        centered(letters[1]),
-        [{...shift, width: side, leftOffset: 0}, ...letters[2].map(strip), {...remove, width: side, leftOffset: 0}],
+        row(tab, letters[0], key(remove, 0)),
+        row(caps, letters[1], enterKey),
+        row(key(shift, 2), [...letters[2], ...punctuation], key(shift, 0)),
         bottom,
     ];
     return width;
@@ -386,7 +436,7 @@ function transformModel(model, {hints, numpad, multipleSources}) {
     for (const level of model.levels) {
         if (level.level !== 'default' && level.level !== 'shift')
             continue;
-        androidLevel(level, multipleSources);
+        tabletLevel(level, multipleSources);
         if (hints) {
             level.rows.slice(0, 3).forEach((row, index) => {
                 row.filter(isCharacter).filter(k => k.strings[0] !== ',' && k.strings[0] !== '.')
@@ -665,6 +715,12 @@ export default class TouchKeyboardPlus extends Extension {
             }
             if (this._tkp?.numpad)
                 this.keyButton.add_style_class_name('tkp-numpad-key');
+            if (this._tkp?.className)
+                this.keyButton.add_style_class_name(this._tkp.className);
+            if (this._tkp?.capsLock)
+                this.connect('released', () => toggleCapsLock(this));
+            else if (params?.iconName === 'osk-shift-symbolic' && params?.hasAction)
+                this.connect('released', () => onShiftTap(this));
             if (ext)
                 this.set_style(`padding: ${ext._settings.get_int('key-spacing') / 2}px;`);
         });
