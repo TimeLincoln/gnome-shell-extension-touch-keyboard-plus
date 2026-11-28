@@ -17,8 +17,9 @@ GNOME's stock keyboard (they still get the long-press delay).
 - **Size**: the letter keys fill the width beside the number pad (default), or have a key width as a percentage of
   GNOME's, placed left, centre or right; height for landscape and portrait; space between keys.
 - **Look**: filled keys, borders only, or labels only (no border or background), and an Android-style bubble showing the key being pressed.
-- **Emoji key**: GNOME 51 never shows it (it reads the field type from a property the keyboard never sets); it is
-  shown again for ordinary text fields, as GNOME intends.
+- **One keyboard for every field.** GNOME switches to other layouts for number, phone, email, URL and terminal
+  fields, and shows the emoji key only in some; here the same keys, emoji key included, serve every field, and
+  moving between fields does not rebuild them.
 - **When it shows**: in tablet mode (default), the keyboard opens whenever a text field gets focus, however it was
   tapped or reached; hiding it lasts until focus moves to another field. It can also show always, or behave like
   GNOME (only after touching the screen).

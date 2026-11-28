@@ -6,9 +6,7 @@
 //                                      layout, number pad, long-press symbols)
 //   Keyboard.prototype._relayout       keyboard height
 //   Keyboard.prototype._setActiveLevel the keyboard's width (fill, or letter key width) and position
-//   Keyboard.prototype._shouldShowEmoji the emoji key: GNOME 51 reads the field's purpose from a property the
-//                                      Keyboard never sets, so it never shows it; GNOME's answer is used once
-//                                      that property is set
+//   Keyboard.prototype._shouldShowEmoji the emoji key, always shown (GNOME's varies by field)
 //   Key.prototype._init / _makeKey     symbol hints, the long-press delay, long press types the symbol
 //   Main.keyboard._lastDeviceIsTouchscreen and ._seat (instance fields)
 //                                      when the keyboard is available (the manager's signal handlers are bound
@@ -34,10 +32,6 @@ const HINTS = [
 ];
 const NUMPAD = [['7', '8', '9'], ['4', '5', '6'], ['1', '2', '3']];
 const FOCUS_POLL_MS = 300;
-const STOCK_PURPOSES = new Set([
-    Clutter.InputContentPurpose.DIGITS, Clutter.InputContentPurpose.NUMBER, Clutter.InputContentPurpose.PHONE,
-    Clutter.InputContentPurpose.EMAIL, Clutter.InputContentPurpose.URL, Clutter.InputContentPurpose.TERMINAL,
-]);
 
 /**
  * Places keys at fractional grid positions, rounding only each key's edges. Clutter.GridLayout (what the stock
@@ -490,6 +484,7 @@ export default class TouchKeyboardPlus extends Extension {
         const keyboard = Main.keyboard?.keyboardActor;
         if (!keyboard)
             return;
+        keyboard._tkpLayoutKey = null;  // settings changed: build the keys again
         keyboard._updateKeys();
         keyboard._relayout();
     }
@@ -530,17 +525,10 @@ export default class TouchKeyboardPlus extends Extension {
             self._stretch(this);
         });
 
-        // GNOME 51's check reads this._purpose, which Keyboard never sets, so it always says no. Once something sets
-        // it (a fixed GNOME), GNOME's check decides; until then its rules are applied to the purpose the keyboard
-        // controller does keep.
-        this._injections.overrideMethod(proto, '_shouldShowEmoji', original => function () {
-            if (this._purpose !== undefined)
-                return original.call(this);
-            if ((Main.inputMethod.content_hints & Clutter.InputContentHintFlags.NO_EMOJI) !== 0)
-                return false;
-            const purpose = this._keyboardController?.purpose ?? Clutter.InputContentPurpose.NORMAL;
-            return [Clutter.InputContentPurpose.NORMAL, Clutter.InputContentPurpose.ALPHA,
-                Clutter.InputContentPurpose.PASSWORD, Clutter.InputContentPurpose.TERMINAL].includes(purpose);
+        // The emoji key is always shown: GNOME shows it only for some field types (and GNOME 51 never, reading the
+        // type from a property the keyboard does not set), which rebuilt the keyboard from field to field
+        this._injections.overrideMethod(proto, '_shouldShowEmoji', () => function () {
+            return true;
         });
 
         this._injections.overrideMethod(proto, '_setActiveLevel', original => function (...args) {
@@ -603,9 +591,10 @@ export default class TouchKeyboardPlus extends Extension {
     }
 
     _buildLayout(keyboard, groupName, purpose, original) {
-        // Only US English is in scope for now: other layouts (and US variants such as Dvorak) stay stock
-        const model = groupName === 'us' && !STOCK_PURPOSES.has(purpose) ? loadModel('us') : null;
-        if (!model) {
+        // Only US English is in scope for now: other layouts (and US variants such as Dvorak) stay stock. The same
+        // keyboard serves every field: GNOME's number, phone, email, URL and terminal layouts are not used.
+        if (groupName !== 'us') {
+            keyboard._tkpLayoutKey = null;
             original.call(keyboard, groupName, purpose);
             return;
         }
@@ -616,12 +605,23 @@ export default class TouchKeyboardPlus extends Extension {
         const monitor = Main.layoutManager.keyboardMonitor;
         keyboard._tkpLandscape = !monitor || monitor.width > monitor.height;
         this._applyKeyStyle(keyboard);
-        transformModel(model, {
+        const options = {
             hints: this.hints,
             numpad: this._settings.get_boolean('numpad-enabled') &&
                 (keyboard._tkpLandscape || this._settings.get_string('numpad-orientation') === 'both'),
             multipleSources,
-        });
+        };
+        // Moving to another field asks for the keys again; they are only rebuilt when something changed
+        const layoutKey = JSON.stringify(options);
+        if (keyboard._tkpLayoutKey === layoutKey && keyboard._currentLayout && keyboard._layers)
+            return;
+        const model = loadModel('us');
+        if (!model) {
+            original.call(keyboard, groupName, purpose);
+            return;
+        }
+        transformModel(model, options);
+        keyboard._tkpLayoutKey = layoutKey;
 
         // The rest is Keyboard._updateLayout as GNOME Shell 51 has it, with this model
         const layers = {};
