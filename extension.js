@@ -490,11 +490,15 @@ function closePicker() {
     picker = null;
 }
 
+/** GNOME Shell's own JSON resource (an OSK layout, the emoji list): from memory, no file access. */
+function shellResourceJson(path) {
+    const bytes = Gio.resources_lookup_data(`/org/gnome/shell/${path}`, Gio.ResourceLookupFlags.NONE);
+    return JSON.parse(new TextDecoder().decode(bytes.toArray()));
+}
+
 function loadModel(name) {
     try {
-        const file = Gio.File.new_for_uri(`resource:///org/gnome/shell/osk-layouts/${name}.json`);
-        const [, contents] = file.load_contents(null);
-        return JSON.parse(new TextDecoder().decode(contents));
+        return shellResourceJson(`osk-layouts/${name}.json`);
     } catch {
         return null;
     }
@@ -637,20 +641,61 @@ function transformModel(model, {hints, numpad, extraKeys, multipleSources}) {
 const IBUS_EMOJI_DICT = '/usr/share/ibus/dicts/emoji-en.dict';
 const MAX_RESULTS = 60;
 let emojiIndex = null;  // [{char, name, keywords: [lowercase words], order}]
+let emojiKeywords = null;  // char -> keywords, once IBus's dictionary has been read
+let emojiKeywordsCancellable = null;  // reading it
 
 /**
- * The emoji the picker offers (GNOME's list, its order), with keywords from IBus's English emoji dictionary
- * (CLDR annotations: "happy" finds 😀) when it is installed. Skin-tone variants are left out.
+ * Reads IBus's English emoji dictionary (CLDR annotations: "happy" finds 😀) in the background, once; when it is
+ * read, the index gets its keywords and an open search is updated. Until then, or without it, names are searched.
+ */
+function loadEmojiKeywords() {
+    if (emojiKeywords || emojiKeywordsCancellable)
+        return;
+    const cancellable = emojiKeywordsCancellable = new Gio.Cancellable();
+    Gio.File.new_for_path(IBUS_EMOJI_DICT).load_contents_async(cancellable, (file, result) => {
+        const keywords = new Map();
+        try {
+            const [, bytes] = file.load_contents_finish(result);
+            const root = GLib.Variant.new_from_bytes(new GLib.VariantType('(sqv)'), new GLib.Bytes(bytes), false);
+            const list = root.get_child_value(2).get_variant();
+            for (let i = 0; i < list.n_children(); i++) {
+                // ('IBusEmojiData', a{sv}, emoji, n, keyword 1 … keyword n, description, category)
+                const fields = list.get_child_value(i).get_variant().deepUnpack();
+                const count = fields[3];
+                keywords.set(fields[2], fields.slice(4, 4 + count).map(k => `${k}`.toLowerCase()));
+            }
+        } catch (e) {
+            if (cancellable.is_cancelled())
+                return;
+            console.debug(`Touch Keyboard Plus: no IBus emoji keywords (${e.message}); searching names only`);
+        }
+        if (cancellable.is_cancelled())
+            return;
+        emojiKeywords = keywords;
+        for (const entry of emojiIndex ?? [])
+            entry.keywords = keywords.get(entry.char) ?? [];
+        Main.keyboard?.keyboardActor?._tkpSearch?.refresh();
+    });
+}
+
+function cancelEmojiKeywords() {
+    emojiKeywordsCancellable?.cancel();
+    emojiKeywordsCancellable = null;
+    emojiKeywords = null;
+}
+
+/**
+ * The emoji the picker offers (GNOME's list, its order), with keywords from IBus's English emoji dictionary when
+ * it has been read (loadEmojiKeywords). Skin-tone variants are left out.
  */
 function loadEmojiIndex() {
+    loadEmojiKeywords();
     if (emojiIndex)
         return emojiIndex;
     const order = new Map();
     const names = new Map();
     try {
-        const file = Gio.File.new_for_uri('resource:///org/gnome/shell/osk-layouts/emoji.json');
-        const [, contents] = file.load_contents(null);
-        for (const entry of JSON.parse(new TextDecoder().decode(contents))) {
+        for (const entry of shellResourceJson('osk-layouts/emoji.json')) {
             if (entry.name.includes('skin tone'))
                 continue;
             order.set(entry.char, order.size);
@@ -659,24 +704,10 @@ function loadEmojiIndex() {
     } catch (e) {
         console.warn(`Touch Keyboard Plus: no emoji list: ${e.message}`);
     }
-    const keywords = new Map();
-    try {
-        const [, bytes] = Gio.File.new_for_path(IBUS_EMOJI_DICT).load_contents(null);
-        const root = GLib.Variant.new_from_bytes(new GLib.VariantType('(sqv)'), new GLib.Bytes(bytes), false);
-        const list = root.get_child_value(2).get_variant();
-        for (let i = 0; i < list.n_children(); i++) {
-            // ('IBusEmojiData', a{sv}, emoji, n, keyword 1 … keyword n, description, category)
-            const fields = list.get_child_value(i).get_variant().deepUnpack();
-            const count = fields[3];
-            keywords.set(fields[2], fields.slice(4, 4 + count).map(k => `${k}`.toLowerCase()));
-        }
-    } catch (e) {
-        console.debug(`Touch Keyboard Plus: no IBus emoji keywords (${e.message}); searching names only`);
-    }
     emojiIndex = [...order.keys()].map(char => ({
         char,
         name: names.get(char).toLowerCase(),
-        keywords: keywords.get(char) ?? [],
+        keywords: emojiKeywords?.get(char) ?? [],
         order: order.get(char),
     }));
     return emojiIndex;
@@ -903,6 +934,7 @@ class EmojiSearch {
     }
 
     enter() {
+        loadEmojiKeywords();  // usually read already
         this.active = true;
         this._query = '';
         this._switching(() => this._keyboard._setEmojiActive(false));
@@ -948,6 +980,12 @@ class EmojiSearch {
     _pick(emoji) {
         realCommit?.call(this._keyboard._keyboardController, emoji, null)?.catch?.(console.error);
         recordRecentEmoji(emoji);
+    }
+
+    /** The results again (the emoji keywords have been read). */
+    refresh() {
+        if (this.active)
+            this._update();
     }
 
     _update() {
@@ -1006,6 +1044,7 @@ function recordRecentEmoji(emoji) {
 
 function ensureEmojiSearch(keyboard) {
     if (!keyboard._tkpSearch && keyboard._emojiSelection) {
+        loadEmojiKeywords();  // in the background, ready by the first search
         keyboard._tkpSearch = new EmojiSearch(keyboard);
         if (keyboard._keyboardController)
             keyboard._keyboardController._tkpSearch = keyboard._tkpSearch;
@@ -2244,6 +2283,7 @@ export default class TouchKeyboardPlus extends Extension {
         lastSurrounding = null;
         spellCheckerInstance?.stop();
         spellCheckerInstance = null;
+        cancelEmojiKeywords();
         if (contractionIdle) {
             GLib.source_remove(contractionIdle);
             contractionIdle = 0;
