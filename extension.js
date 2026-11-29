@@ -1743,6 +1743,15 @@ export default class TouchKeyboardPlus extends Extension {
             realCommit = original;
             return function (text, modifiers) {
                 text = swipeInputHappened(text) + text;
+                // Space ends the word: what was tapped is typed as it is, with the space, past Typing Booster (which
+                // sometimes kept the space when it took the word as unfinished)
+                const keyboard = Main.keyboard?.keyboardActor;
+                if (text === ' ' && !this._tkpSearch?.active && !modifiers?.size && keyboard &&
+                    completionActive(keyboard)) {
+                    Main.inputMethod.commit(`${takePreedit()} `);
+                    keyboard._updateLevelFromHints(true);
+                    return Promise.resolve();
+                }
                 if (this._tkpSearch?.active) {
                     this._tkpSearch.type(text);
                     return Promise.resolve();
