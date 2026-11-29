@@ -77,6 +77,15 @@ Searching for emoji: the letter keys type into the search, and results update as
 
 Requires GNOME Shell 51.
 
+Download `touch-keyboard-plus@timelincoln.github.io.shell-extension.zip` from the
+[latest release](https://github.com/TimeLincoln/gnome-shell-extension-touch-keyboard-plus/releases/latest) and run:
+
+```bash
+gnome-extensions install --force touch-keyboard-plus@timelincoln.github.io.shell-extension.zip
+```
+
+Or build it from the source:
+
 ```bash
 git clone https://github.com/TimeLincoln/gnome-shell-extension-touch-keyboard-plus.git
 cd gnome-shell-extension-touch-keyboard-plus
@@ -95,7 +104,7 @@ gnome-extensions enable touch-keyboard-plus@timelincoln.github.io
 gnome-extensions prefs touch-keyboard-plus@timelincoln.github.io
 ```
 
-To update: `git pull`, pack and install again as above, then log out and back in.
+To update: install the newer release's zip (or `git pull`, pack and install again), then log out and back in.
 
 ## Swipe typing
 
