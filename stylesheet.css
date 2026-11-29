@@ -192,8 +192,11 @@
   spacing: 2px;
 }
 
+/* The minimum width keeps each emoji whole: St scrolls the row only when its minimum width does not fit,
+   and otherwise squeezes the buttons */
 .tkp-emoji-result {
   font-size: 1.7em;
+  min-width: 1.4em;
   padding: 2px 8px;
   border-radius: 8px;
 }

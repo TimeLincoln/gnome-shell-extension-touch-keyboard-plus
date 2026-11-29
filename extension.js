@@ -23,6 +23,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -620,10 +621,13 @@ class EmojiSearch {
         back.connect('clicked', () => this.exit(true));
         this._field = new St.Label({style_class: 'tkp-emoji-search-field', y_align: Clutter.ActorAlign.CENTER});
         this._results = new St.BoxLayout({style_class: 'tkp-emoji-search-results'});
+        // AUTOMATIC (not EXTERNAL, which sizes the row to the view and squeezed the emoji down to "…"): the row
+        // keeps its natural width and scrolls
         const scroll = new St.ScrollView({
             x_expand: true,
-            hscrollbar_policy: St.PolicyType.EXTERNAL,
+            hscrollbar_policy: St.PolicyType.AUTOMATIC,
             vscrollbar_policy: St.PolicyType.NEVER,
+            overlay_scrollbars: true,
             child: this._results,
         });
         this._scroll = scroll;
@@ -814,6 +818,7 @@ class EmojiSearch {
         const found = searchEmoji(this._query);
         for (const emoji of found) {
             const button = new St.Button({style_class: 'tkp-emoji-result', label: emoji, can_focus: false});
+            button.get_child()?.clutter_text?.set_ellipsize(Pango.EllipsizeMode.NONE);
             button.connect('clicked', () => this._pick(emoji));
             this._results.add_child(button);
         }
