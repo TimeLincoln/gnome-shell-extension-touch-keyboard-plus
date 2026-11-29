@@ -1444,8 +1444,19 @@ function attachSwipe(keyboard, level) {
 // word being typed and shows its suggestions: picking one replaces the word. Anything else (typing, moving on)
 // gives the word back as it was. Not in terminals, which do not report their text.
 
-const REOPEN_DELAY_MS = 300;  // after the cursor stops
+/**
+ * Reopening a word, cursor keys and finishing a word run one after another: a reopen retypes its word key by key, and
+ * a cursor key arriving in between would put it in the middle.
+ */
+let cursorQueue = Promise.resolve();
+
+function queueCursorWork(work) {
+    cursorQueue = cursorQueue.then(work).catch(console.error);
+}
+
+const REOPEN_AFTER_RELEASE_MS = 250;  // after letting go of the spacebar or an arrow key
 let reopenId = 0;
+let cursorHeld = 0;  // the spacebar or an arrow key is held: the word is reopened when it is let go
 let reopenBusy = false;
 let lastSurrounding = null;
 let reopened = false;  // Typing Booster holds a reopened word
@@ -1459,6 +1470,39 @@ function textAfterCursor() {
     } catch {
         return '';
     }
+}
+
+/** After the cursor stops: longer than the key repeat delay, so repeated arrow taps do not reopen words. */
+function reopenDelay() {
+    let delay = 500, interval = 30;
+    try {
+        const settings = keyboardSettings();
+        delay = settings.get_uint('delay');
+        interval = settings.get_uint('repeat-interval');
+    } catch {}
+    return Math.max(400, delay + 4 * interval);
+}
+
+function scheduleReopen(delay = reopenDelay()) {
+    cancelReopen();
+    reopenId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+        reopenId = 0;
+        if (!cursorHeld)
+            queueCursorWork(() => reopenWordAtCursor());
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+/**
+ * The spacebar slide or an arrow key started (true) or ended (false). Let go of the spacebar, the word is reopened
+ * shortly after; let go of an arrow key, after the longer delay (it may be tapped again).
+ */
+function holdCursor(held, delay = reopenDelay()) {
+    cursorHeld = Math.max(0, cursorHeld + (held ? 1 : -1));
+    if (held)
+        cancelReopen();
+    else if (!cursorHeld)
+        scheduleReopen(delay);
 }
 
 function cancelReopen() {
@@ -1488,18 +1532,14 @@ function onSurroundingText() {
     if (reopenBusy || text === null || !previous || previous.text !== text || previous.cursor === cursor)
         return;  // only the cursor moving, not typing
     cancelReopen();
-    if (anchor !== cursor)
-        return;  // a selection
-    reopenId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, REOPEN_DELAY_MS, () => {
-        reopenId = 0;
-        reopenWordAtCursor().catch(console.error);
-        return GLib.SOURCE_REMOVE;
-    });
+    if (anchor !== cursor || cursorHeld)
+        return;  // a selection; or still moving (reopened when let go)
+    scheduleReopen();
 }
 
 async function reopenWordAtCursor() {
     const keyboard = Main.keyboard?.keyboardActor;
-    if (!keyboard || !Main.keyboard.visible || !completionActive(keyboard) || Main.inputMethod.hasPreedit() ||
+    if (cursorHeld || !keyboard || !Main.keyboard.visible || !completionActive(keyboard) || Main.inputMethod.hasPreedit() ||
         keyboard._keyboardController._purpose === Clutter.InputContentPurpose.TERMINAL || keyboard._tkpSearch?.active)
         return;
     const [text, cursor, anchor] = Main.inputMethod.getSurroundingText();
@@ -1536,8 +1576,6 @@ async function reopenWordAtCursor() {
 
 // ---- moving the cursor along the spacebar --------------------------------------------------------------------
 
-let cursorQueue = Promise.resolve();
-
 /**
  * Sends a cursor key (Left, Right). With Typing Booster it goes to IBus first, as GNOME's own typing does, so that
  * Typing Booster sees the cursor move (and, with its "arrow keys reopen preedit" option, reopens the word the cursor
@@ -1547,17 +1585,12 @@ function sendCursorKey(keyboard, keyval) {
     const controller = keyboard?._keyboardController;
     if (!controller)
         return;
-    if (!completionActive(keyboard)) {
-        controller.keyvalPress(keyval);
-        controller.keyvalRelease(keyval);
-        return;
-    }
-    cursorQueue = cursorQueue.then(async () => {
-        if (!await Main.inputMethod.handleVirtualKey(keyval)) {
+    queueCursorWork(async () => {
+        if (!completionActive(keyboard) || !await Main.inputMethod.handleVirtualKey(keyval)) {
             controller.keyvalPress(keyval);
             controller.keyvalRelease(keyval);
         }
-    }).catch(console.error);
+    });
 }
 
 const keyboardSettings = () => new Gio.Settings({schema_id: 'org.gnome.desktop.peripherals.keyboard'});
@@ -1603,16 +1636,38 @@ function attachSpaceCursor(key) {
         pan.set_begin_threshold(Math.round(step()));
         return true;
     });
+    let held = false;
+    const letGo = () => {
+        if (held) {
+            held = false;
+            holdCursor(false, REOPEN_AFTER_RELEASE_MS);
+        }
+    };
     pan.connect('recognize', () => {
         moved = 0;
+        held = true;
+        holdCursor(true);
         hidePreview();
         // As Gboard does, moving the cursor finishes the word being typed (Typing Booster's unfinished word)
         const keyboard = keyboardOf(key);
-        if (keyboard && completionActive(keyboard)) {
+        queueCursorWork(async () => {
+            if (!keyboard || !completionActive(keyboard))
+                return;
+            // Where the cursor is within the word (a reopened word: where it was put back)
+            const length = [...(Main.inputMethod._preeditStr ?? '')].length;
+            const back = Math.max(0, length - (Main.inputMethod._preeditPos ?? length));
             const kept = takePreedit();
-            if (kept)
-                Main.inputMethod.commit(kept);
-        }
+            if (!kept)
+                return;
+            Main.inputMethod.commit(kept);
+            for (let i = 0; i < back; i++) {
+                // eslint-disable-next-line no-await-in-loop
+                if (!await Main.inputMethod.handleVirtualKey(Clutter.KEY_Left)) {
+                    keyboard._keyboardController.keyvalPress(Clutter.KEY_Left);
+                    keyboard._keyboardController.keyvalRelease(Clutter.KEY_Left);
+                }
+            }
+        });
     });
     pan.connect('pan-update', () => {
         const keyboard = keyboardOf(key);
@@ -1626,6 +1681,8 @@ function attachSpaceCursor(key) {
             moved += target > moved ? 1 : -1;
         }
     });
+    pan.connect('end', letGo);
+    pan.connect('cancel', letGo);
     key.reactive = true;  // gestures only get touches on reactive actors
     key.add_action(pan);
 }
@@ -2252,6 +2309,7 @@ export default class TouchKeyboardPlus extends Extension {
                     keyboardOf(this)?._keyboardController?.keyvalRelease(this._tkpHeldKeyval);
                 }
                 this._tkpHeldKeyval = 0;
+                holdCursor(false);
             };
             longPress.connect('end', releaseHeld);
             longPress.connect('cancel', releaseHeld);
@@ -2263,6 +2321,7 @@ export default class TouchKeyboardPlus extends Extension {
                         this._tkpLongPressed = false;
                         this._tkpActionReleased = false;
                         if (this._tkp?.holdRepeat && this._keyval && !this._tkpHeldKeyval) {
+                            holdCursor(true);
                             const keyboard = keyboardOf(this);
                             if (keyboard && completionActive(keyboard)) {
                                 // Through Typing Booster (it sees the cursor move), repeated here while held
