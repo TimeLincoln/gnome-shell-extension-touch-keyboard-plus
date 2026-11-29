@@ -562,12 +562,47 @@ class EmojiSearch {
         this.active = false;
         this._query = '';
 
+        // Gboard's layout: a top bar with back (to the letters), the search bar, a tab per category and hide;
+        // GNOME's bottom row of keys is not shown, and the emoji grid takes its row
+        const selection = keyboard._emojiSelection;
+        this._topBar = new St.BoxLayout({style_class: 'tkp-emoji-topbar', x_expand: true});
+        const toLetters = new St.Button({
+            style_class: 'tkp-emoji-topbar-button', can_focus: false,
+            child: new St.Icon({icon_name: 'go-previous-symbolic'}),
+        });
+        toLetters.connect('clicked', () => selection?.emit('toggle'));
         this._bar = new St.Button({
-            style_class: 'tkp-emoji-search-bar', x_expand: true, can_focus: false,
+            style_class: 'tkp-emoji-search-bar', can_focus: false,
             child: new St.Label({text: '\u{1F50D}  Search emoji', x_align: Clutter.ActorAlign.START}),
         });
         this._bar.connect('clicked', () => this.enter());
-        keyboard._emojiSelection?._pagerBox?.insert_child_at_index(this._bar, 0);
+        this._tabs = new St.BoxLayout({style_class: 'tkp-emoji-tabs', x_expand: true});
+        const hide = new St.Button({
+            style_class: 'tkp-emoji-topbar-button', can_focus: false,
+            child: new St.Icon({icon_name: 'osk-hide-symbolic'}),
+        });
+        hide.connect('clicked', () => selection?.emit('close-request'));
+        this._topBar.add_child(toLetters);
+        this._topBar.add_child(this._bar);
+        this._topBar.add_child(this._tabs);
+        this._topBar.add_child(hide);
+        selection?._pagerBox?.insert_child_at_index(this._topBar, 0);
+        if (selection) {
+            // The pager's rows span the whole panel: the bottom row is left out
+            selection.setRatio = function (nCols, nRows) {
+                this._emojiPager.setRatio(Math.floor(nCols), Math.floor(nRows) - 1);
+                this._bottomRow.setRatio(nCols, 1);
+                for (const child of [this._pagerBox, this._bottomRow]) {
+                    if (child.get_parent())
+                        this.remove_child(child);
+                }
+                this._gridLayout.attach(this._pagerBox, 0, 0, 1, Math.floor(nRows));
+            };
+            const ratio = keyboard._currentPage?.getRatio();
+            if (ratio)
+                selection.setRatio(...ratio);
+        }
+        this._rebuildTabs();
 
         this._strip = new St.BoxLayout({style_class: 'tkp-emoji-search-strip', visible: false, x_expand: true});
         const back = new St.Button({
@@ -617,8 +652,8 @@ class EmojiSearch {
         // GNOME marks the current category's tab from the 'page-changed' signal, whose first argument is
         // declared as an integer but given the category's label (a string), so it never matches: take the
         // category from the pager instead.
-        const selection = keyboard._emojiSelection;
         if (selection) {
+            const search = this;
             selection._onPageChanged = function (_sectionLabel, page, nPages) {
                 const pager = this._emojiPager;
                 const current = pager._pages?.[pager._curPage]?.section;
@@ -627,6 +662,7 @@ class EmojiSearch {
                 this._updateIndicatorPosition();
                 for (const section of this._sections)
                     section.button?.setLatched(section === current);
+                search._markTab(current);
             };
         }
 
@@ -658,20 +694,33 @@ class EmojiSearch {
                 selection._sections.unshift(this._recentSection);
         }
         if (!present || !recent.length)
-            this._rebuildSectionTabs();
+            this._rebuildTabs();
         if (pager._nCols)
             pager._initPagingInfo();
         pager._curPage = null;  // so the page is drawn again, from the first section
     }
 
-    /** The bottom row has a tab per section: built again when the recent section comes or goes. */
-    _rebuildSectionTabs() {
+    /** A tab per section in the top bar: built again when the recent section comes or goes. */
+    _rebuildTabs() {
+        this._tabs.destroy_all_children();
+        this._tabButtons = new Map();
         const selection = this._keyboard._emojiSelection;
-        selection._bottomRow?.destroy();
-        selection._bottomRow = selection._createBottomRow();
-        const ratio = this._keyboard._currentPage?.getRatio();
-        if (ratio)
-            selection.setRatio(...ratio);
+        for (const section of selection?._sections ?? []) {
+            const tab = new St.Button({style_class: 'tkp-emoji-tab', label: section.label, can_focus: false,
+                x_expand: true});
+            tab.connect('clicked', () => selection._emojiPager.setCurrentSection(section, 0));
+            this._tabs.add_child(tab);
+            this._tabButtons.set(section, tab);
+        }
+    }
+
+    _markTab(current) {
+        for (const [section, tab] of this._tabButtons ?? []) {
+            if (section === current)
+                tab.add_style_pseudo_class('checked');
+            else
+                tab.remove_style_pseudo_class('checked');
+        }
     }
 
     _removeRecents() {
@@ -680,7 +729,7 @@ class EmojiSearch {
             return;
         selection._sections.shift();
         this._recentSection = null;
-        this._rebuildSectionTabs();
+        this._rebuildTabs();
         if (selection._emojiPager._nCols)
             selection._emojiPager._initPagingInfo();
         selection._emojiPager._curPage = null;
@@ -770,9 +819,15 @@ class EmojiSearch {
         this._keyboard.disconnectObject(this);
         this._keyboard._emojiSelection?.disconnectObject(this);
         this._removeRecents();
-        if (this._keyboard._emojiSelection)
-            delete this._keyboard._emojiSelection._onPageChanged;  // GNOME's own again
-        this._bar.destroy();
+        const selection = this._keyboard._emojiSelection;
+        if (selection) {
+            delete selection._onPageChanged;  // GNOME's own again
+            delete selection.setRatio;
+            const ratio = this._keyboard._currentPage?.getRatio();
+            if (ratio)
+                selection.setRatio(...ratio);  // the bottom row back
+        }
+        this._topBar.destroy();
         this._strip.destroy();
     }
 }

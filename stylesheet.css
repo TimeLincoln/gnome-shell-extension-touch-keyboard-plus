@@ -18,10 +18,6 @@
   padding: 3px 6px 0 0;
 }
 
-/* Number pad keys stand apart from the letters */
-.keyboard-key.tkp-numpad-key {
-  background-color: rgba(255, 255, 255, 0.16);
-}
 
 /* Enter in the accent colour (Gboard's pill shape left out: the same corners as the other keys) */
 #keyboard .keyboard-key.tkp-enter-key {
@@ -111,8 +107,23 @@
 }
 
 /* Emoji search (Gboard-style) */
+.tkp-emoji-topbar {
+  padding: 6px 8px 2px 8px;
+  spacing: 6px;
+}
+
+.tkp-emoji-topbar-button {
+  padding: 8px 12px;
+  border-radius: 999px;
+}
+
+.tkp-emoji-topbar-button:active,
+.tkp-emoji-topbar-button:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+}
+
 .tkp-emoji-search-bar {
-  margin: 6px 12px 2px 12px;
+  min-width: 300px;
   padding: 8px 16px;
   border-radius: 999px;
   background-color: rgba(255, 255, 255, 0.10);
@@ -122,6 +133,32 @@
 .tkp-emoji-search-bar:hover,
 .tkp-emoji-search-bar:active {
   background-color: rgba(255, 255, 255, 0.16);
+}
+
+.tkp-emoji-tabs {
+  spacing: 2px;
+}
+
+.tkp-emoji-tab {
+  font-size: 1.5em;
+  padding: 4px 4px;
+  border-radius: 8px 8px 0 0;
+}
+
+.tkp-emoji-tab:hover,
+.tkp-emoji-tab:active {
+  background-color: rgba(255, 255, 255, 0.10);
+}
+
+/* St draws no one-sided border on a rounded box: the underline is an inset shadow */
+.tkp-emoji-tab:checked {
+  background-color: st-transparentize(-st-accent-color, 0.75);
+  box-shadow: inset 0 -3px 0 0 -st-accent-color;
+}
+
+/* Gboard-sized emoji in the grid */
+#keyboard .emoji-page .keyboard-key {
+  font-size: 2.2em;
 }
 
 .tkp-emoji-search-strip {
