@@ -15,7 +15,7 @@
     <key name="fill-width" type="b">
       <default>true</default>
       <summary>Fill the width</summary>
-      <description>The letter keys spread across the screen beside the number pad (with its own width and gap). Off: the letter keys have the key width below, and the keyboard is placed by keyboard-position.</description>
+      <description>The letter keys spread across the screen beside the other blocks (the number pad, the extra keys: each with its own width and gap). Off: the letter keys have the key width below, and the keyboard is placed by keyboard-position.</description>
     </key>
     <key name="key-width" type="i">
       <range min="50" max="300"/>
@@ -26,7 +26,7 @@
     <key name="numpad-enabled" type="b">
       <default>true</default>
       <summary>Number pad</summary>
-      <description>A 3-column number pad to the right of the letters.</description>
+      <description>A 3-column number pad, placed by block-order (to the right of the letters by default).</description>
     </key>
     <key name="keyboard-position" type="s">
       <choices>
@@ -55,7 +55,7 @@
     <key name="numpad-gap" type="i">
       <range min="0" max="200"/>
       <default>40</default>
-      <summary>Gap before the number pad (% of GNOME's key width)</summary>
+      <summary>Gap between the number pad and the next block towards the letters (% of GNOME's key width)</summary>
     </key>
     <key name="key-style" type="s">
       <choices>
@@ -112,6 +112,35 @@
       <default>'tablet'</default>
       <summary>When the keyboard shows</summary>
       <description>touch: GNOME's own behavior, only after touching the screen. tablet: in tablet mode, whenever a text field gets focus, however it was tapped or reached. always: the same, also in laptop mode. Hiding the keyboard lasts until focus moves to another field.</description>
+    </key>
+    <key name="extra-keys-enabled" type="b">
+      <default>false</default>
+      <summary>Extra keys</summary>
+      <description>A column of Esc, Ctrl, Super and Alt, placed by block-order (to the left of the letters by default). They work like a hardware keyboard's: down while touched, up when lifted, so hold Ctrl and tap C for Ctrl+C; Super tapped alone opens the overview.</description>
+    </key>
+    <key name="extra-keys-orientation" type="s">
+      <choices>
+        <choice value="landscape"/>
+        <choice value="both"/>
+      </choices>
+      <default>'landscape'</default>
+      <summary>When the extra keys are shown</summary>
+      <description>landscape: only in landscape; both: also in portrait.</description>
+    </key>
+    <key name="extra-keys-key-width" type="i">
+      <range min="50" max="300"/>
+      <default>125</default>
+      <summary>Extra key width (% of GNOME's key width)</summary>
+    </key>
+    <key name="extra-keys-gap" type="i">
+      <range min="0" max="200"/>
+      <default>40</default>
+      <summary>Gap between the extra keys and the next block towards the letters (% of GNOME's key width)</summary>
+    </key>
+    <key name="block-order" type="as">
+      <default>['extra-keys', 'letters', 'numpad']</default>
+      <summary>Order of the keyboard's blocks, left to right</summary>
+      <description>Each of 'extra-keys', 'letters' and 'numpad' once. Blocks that are off or hidden drop out.</description>
     </key>
   </schema>
 </schemalist>

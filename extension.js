@@ -42,14 +42,83 @@ const HINTS = [
     ['*', '"', "'", ':', ';', '!', '?'],
 ];
 const NUMPAD = [['7', '8', '9'], ['4', '5', '6'], ['1', '2', '3']];
+// The extra keys, top to bottom: they work like a hardware keyboard's (down while touched, up when lifted)
+const EXTRA_KEYS = [['0xff1b', 'Esc'], ['0xffe3', 'Ctrl'], ['0xffeb', 'Super'], ['0xffe9', 'Alt']];
+const MODIFIER_KEYVALS = new Set([0xffe3, 0xffeb, 0xffe9]);
+const heldModifiers = new Set();  // extra keys' Ctrl, Super, Alt that are down: other keys then send key presses
+
+/** An extra key goes down (touched) or up (lifted), as on a hardware keyboard. */
+function pressExtraKey(keyboard, keyval, down) {
+    const controller = keyboard?._keyboardController;
+    if (MODIFIER_KEYVALS.has(keyval)) {
+        if (down)
+            heldModifiers.add(keyval);
+        else
+            heldModifiers.delete(keyval);
+    }
+    if (down)
+        controller?.keyvalPress(keyval);
+    else
+        controller?.keyvalRelease(keyval);
+    if (keyval === Clutter.KEY_Super_L) {
+        if (down) {
+            superAlone = true;
+        } else if (superAlone) {
+            superAlone = false;
+            overlayKeyIfMissed();
+        }
+    }
+}
+
+let superAlone = false;  // the extra keys' Super is down and no other key has been used with it
+
+/** Another key was used while Super was held: Super's release is not "Super alone" (the overview). */
+function keyUsedWithSuper(keyval) {
+    if (keyval !== Clutter.KEY_Super_L)
+        superAlone = false;
+}
+
+/**
+ * Super tapped alone: GNOME's overlay key action (the overview). GNOME does it itself only when nothing else
+ * happens between Super's press and release, and lifting the finger off the key is something else; so if it has
+ * not done it shortly after the release, it is asked to.
+ */
+function overlayKeyIfMissed() {
+    let done = false;
+    const id = global.display.connect('overlay-key', () => {
+        done = true;
+    });
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+        global.display.disconnect(id);
+        if (!done)
+            global.display.emit('overlay-key');
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+/** The blocks beside the letters, with their settings: their keys are sized on their own. */
+const BLOCKS = {
+    'numpad': {width: 'numpad-key-width', gap: 'numpad-gap'},
+    'extra-keys': {width: 'extra-keys-key-width', gap: 'extra-keys-gap'},
+};
+const DEFAULT_BLOCK_ORDER = ['extra-keys', 'letters', 'numpad'];
+
+/** The blocks left to right: the setting, or the default if it does not list each block once. */
+function blockOrder() {
+    const order = ext?._settings.get_strv('block-order') ?? [];
+    const known = [...Object.keys(BLOCKS), 'letters'];
+    const valid = order.length === known.length && known.every(name => order.includes(name));
+    return valid ? order : DEFAULT_BLOCK_ORDER;
+}
 
 /**
  * Places keys at fractional grid positions, rounding only each key's edges. Clutter.GridLayout (what the stock
  * KeyContainer uses) works in whole columns, so keys narrower or wider than half-key steps would need hundreds of
  * columns, and it gives the pixels left over to the first ones: the keys would grow narrower to the right.
  *
- * The number pad is sized on its own: its keys are a percentage of GNOME's key width (a key as wide as a row is
- * tall), after a gap measured the same way, and the letters take the rest of the width the page is given.
+ * The blocks beside the letters (the number pad, the extra keys) are sized on their own: their keys are a
+ * percentage of GNOME's key width (a key as wide as a row is tall), with a gap measured the same way on their side
+ * towards the letters, in the order block-order gives. The letters take the rest of the width the page is given.
  */
 const KeyGridLayout = GObject.registerClass(
 class KeyGridLayout extends Clutter.LayoutManager {
@@ -61,43 +130,63 @@ class KeyGridLayout extends Clutter.LayoutManager {
 
     /** As Clutter.GridLayout.attach(): adds the key to the page, in grid units (KeyContainer: 2 per key). */
     attach(child, left, top, width, height) {
-        this._cells.set(child, {left, top, width, height, numpad: !!child._tkp?.numpad});
+        this._cells.set(child, {left, top, width, height, block: child._tkp?.block ?? null});
         this._container.add_child(child);
         this.layout_changed();
     }
 
     /** The occupied grid (KeyContainer numbers its rows from 1, so it is measured from the first used one). */
     _extent(container) {
-        let first = Infinity, last = 0, letters = 0, padStart = Infinity, padEnd = 0, minHeight = 0;
+        let first = Infinity, last = 0, letters = 0, minHeight = 0;
+        const blocks = {};
         for (const child of container.get_children()) {
             const cell = this._cells.get(child);
             if (!cell)
                 continue;
             first = Math.min(first, cell.top);
             last = Math.max(last, cell.top + cell.height);
-            if (cell.numpad) {
-                padStart = Math.min(padStart, cell.left);
-                padEnd = Math.max(padEnd, cell.left + cell.width);
+            if (cell.block) {
+                const block = blocks[cell.block] ??= {start: Infinity, end: 0};
+                block.start = Math.min(block.start, cell.left);
+                block.end = Math.max(block.end, cell.left + cell.width);
             } else {
                 letters = Math.max(letters, cell.left + cell.width);
             }
             minHeight = Math.max(minHeight, child.get_preferred_height(-1)[0] / cell.height);
         }
         if (first === Infinity)
-            return {first: 0, rows: 0, letters: 0, padStart: 0, padColumns: 0, minHeight: 0};
-        return {first, rows: last - first, letters, padStart: padEnd ? padStart : 0,
-            padColumns: padEnd ? padEnd - padStart : 0, minHeight};
+            return {first: 0, rows: 0, letters: 0, blocks: {}, minHeight: 0};
+        return {first, rows: last - first, letters, blocks, minHeight};
     }
 
-    /** Pixels per grid unit: GNOME's (from the height), the number pad's, and the gap before it. */
-    _numpad(extent, height) {
+    /**
+     * The blocks in order, each with its pixels per grid unit and gap: [{name, start, columns, unit, gap}], the
+     * letters as {name: 'letters'}; and GNOME's pixels per grid unit (from the height).
+     */
+    _parts(extent, height) {
         const gnome = height / extent.rows;
-        if (!extent.padColumns)
-            return {gnome, unit: 0, gap: 0};
         const settings = ext?._settings;
-        const unit = gnome * (settings?.get_int('numpad-key-width') ?? 100) / 100;
-        const gap = gnome * 2 * (settings?.get_int('numpad-gap') ?? 40) / 100;  // in keys: 2 grid units each
-        return {gnome, unit, gap};
+        const parts = [];
+        for (const name of blockOrder()) {
+            if (name === 'letters') {
+                parts.push({name});
+                continue;
+            }
+            const block = extent.blocks[name];
+            if (!block)
+                continue;
+            parts.push({
+                name, start: block.start, columns: block.end - block.start,
+                unit: gnome * (settings?.get_int(BLOCKS[name].width) ?? 100) / 100,
+                gap: gnome * 2 * (settings?.get_int(BLOCKS[name].gap) ?? 40) / 100,  // in keys: 2 grid units each
+            });
+        }
+        return {gnome, parts};
+    }
+
+    /** Pixels taken by the blocks beside the letters, with their gaps. */
+    _fixedWidth(parts) {
+        return parts.reduce((sum, part) => sum + (part.name === 'letters' ? 0 : part.gap + part.columns * part.unit), 0);
     }
 
     /** The page's width for its height, with letter keys at `percent` of GNOME's key width. */
@@ -105,8 +194,8 @@ class KeyGridLayout extends Clutter.LayoutManager {
         const extent = this._extent(this._container);
         if (!extent.rows)
             return 0;
-        const {gnome, unit, gap} = this._numpad(extent, height);
-        return extent.letters * gnome * percent / 100 + gap + extent.padColumns * unit;
+        const {gnome, parts} = this._parts(extent, height);
+        return extent.letters * gnome * percent / 100 + this._fixedWidth(parts);
     }
 
     vfunc_get_preferred_width(container, _forHeight) {
@@ -123,16 +212,33 @@ class KeyGridLayout extends Clutter.LayoutManager {
         if (!extent.letters || !extent.rows)
             return;
         const height = box.get_height() / extent.rows;
-        const {unit, gap} = this._numpad(extent, box.get_height());
-        const padWidth = extent.padColumns * unit;
-        const letter = Math.max(1, box.get_width() - gap - padWidth) / extent.letters;
-        const padX = extent.letters * letter + gap;
+        const {parts} = this._parts(extent, box.get_height());
+        const letter = Math.max(1, box.get_width() - this._fixedWidth(parts)) / extent.letters;
+        // Left to right; a block's gap is on its side towards the letters
+        const lettersAt = parts.findIndex(part => part.name === 'letters');
+        const x = {};
+        let at = 0;
+        parts.forEach((part, index) => {
+            if (part.name === 'letters') {
+                x.letters = at;
+                at += extent.letters * letter;
+                return;
+            }
+            if (index > lettersAt)
+                at += part.gap;
+            x[part.name] = at;
+            at += part.columns * part.unit;
+            if (index < lettersAt)
+                at += part.gap;
+        });
+        const byName = Object.fromEntries(parts.map(part => [part.name, part]));
         for (const child of container.get_children()) {
             const cell = this._cells.get(child);
             if (!cell)
                 continue;
-            const left = cell.numpad ? padX + (cell.left - extent.padStart) * unit : cell.left * letter;
-            const right = cell.numpad ? left + cell.width * unit : (cell.left + cell.width) * letter;
+            const part = cell.block ? byName[cell.block] : null;
+            const left = part ? x[part.name] + (cell.left - part.start) * part.unit : x.letters + cell.left * letter;
+            const right = part ? left + cell.width * part.unit : x.letters + (cell.left + cell.width) * letter;
             const x1 = Math.round(left);
             const y1 = Math.round((cell.top - extent.first) * height);
             const childBox = new Clutter.ActorBox();
@@ -490,7 +596,7 @@ function tabletLevel(level, multipleSources) {
 }
 
 /** Changes a stock layout model as the settings ask. */
-function transformModel(model, {hints, numpad, multipleSources}) {
+function transformModel(model, {hints, numpad, extraKeys, multipleSources}) {
     for (const level of model.levels) {
         if (level.level !== 'default' && level.level !== 'shift')
             continue;
@@ -508,8 +614,18 @@ function transformModel(model, {hints, numpad, multipleSources}) {
                 const digits = index < 3 ? NUMPAD[index].map(d => ({strings: [d]}))
                     : [{strings: ['0'], width: 2}, {strings: ['.']}];
                 digits[0].leftOffset = width - rowWidth(row);
-                digits.forEach(key => tag(key, {numpad: true}));
+                digits.forEach(key => tag(key, {numpad: true, block: 'numpad'}));
                 row.push(...digits);
+            });
+        }
+        if (extraKeys && level.rows.length === 4) {
+            // After the other keys in the model; KeyGridLayout places the block where block-order says
+            const width = Math.max(...level.rows.map(rowWidth));
+            level.rows.forEach((row, index) => {
+                const [keyval, label] = EXTRA_KEYS[index];
+                const key = {keyval, label, width: 1, leftOffset: width - rowWidth(row)};
+                tag(key, {block: 'extra-keys', physical: true, className: 'tkp-extra-key'});
+                row.push(key);
             });
         }
     }
@@ -1391,7 +1507,7 @@ function attachSwipe(keyboard, level) {
     let swipe = null;
     pan.connect('should-handle-sequence', (gesture, event) => {
         swipe = null;
-        if (!swipeEnabled() || keyboard._tkpSearch?.active || picker)
+        if (!swipeEnabled() || keyboard._tkpSearch?.active || picker || heldModifiers.size > 0)
             return false;
         const [x, y] = event.get_coords();
         const start = letterKeys(level).find(k => x >= k.x && x < k.x + k.width && y >= k.y && y < k.y + k.height);
@@ -2244,8 +2360,10 @@ export default class TouchKeyboardPlus extends Extension {
             // A rotation changes whether a landscape-only number pad is shown
             const landscape = monitor.width > monitor.height;
             if (this._tkpLandscape !== undefined && this._tkpLandscape !== landscape &&
-                self._settings.get_boolean('numpad-enabled') &&
-                self._settings.get_string('numpad-orientation') === 'landscape')
+                ((self._settings.get_boolean('numpad-enabled') &&
+                  self._settings.get_string('numpad-orientation') === 'landscape') ||
+                 (self._settings.get_boolean('extra-keys-enabled') &&
+                  self._settings.get_string('extra-keys-orientation') === 'landscape')))
                 this._updateKeys();
             const [minHeight] = this.get_preferred_height(-1);
             const percent = monitor.width > monitor.height
@@ -2349,6 +2467,15 @@ export default class TouchKeyboardPlus extends Extension {
         this._injections.overrideMethod(proto, 'commit', original => {
             realCommit = original;
             return function (text, modifiers) {
+                // Ctrl, Super or Alt held on the extra keys: key presses, so the app gets the shortcut (Ctrl+C)
+                if (heldModifiers.size > 0 && !this._tkpSearch?.active) {
+                    superAlone = false;
+                    for (const keyval of this._getKeyvalsFromString(text)) {
+                        this.keyvalPress(keyval);
+                        this.keyvalRelease(keyval);
+                    }
+                    return Promise.resolve();
+                }
                 text = swipeInputHappened(text) + text;
                 const keyboard = Main.keyboard?.keyboardActor;
                 // Letters typed inside an existing word, after moving the cursor there: straight into the field
@@ -2388,6 +2515,7 @@ export default class TouchKeyboardPlus extends Extension {
             };
         });
         this._injections.overrideMethod(proto, 'keyvalPress', original => function (keyval) {
+            keyUsedWithSuper(keyval);
             swipeInputHappened();
             clearWordFix();
             // Backspace in a word the cursor was moved to: the word is looked up again afterwards
@@ -2447,6 +2575,8 @@ export default class TouchKeyboardPlus extends Extension {
             hints: this.hints,
             numpad: this._settings.get_boolean('numpad-enabled') &&
                 (keyboard._tkpLandscape || this._settings.get_string('numpad-orientation') === 'both'),
+            extraKeys: this._settings.get_boolean('extra-keys-enabled') &&
+                (keyboard._tkpLandscape || this._settings.get_string('extra-keys-orientation') === 'both'),
             multipleSources,
         };
         // Moving to another field asks for the keys again; they are only rebuilt when something changed
@@ -2556,9 +2686,9 @@ export default class TouchKeyboardPlus extends Extension {
                 this.emit('long-press');
                 if (!main)
                     return;
-                if (this._tkp?.holdRepeat) {
+                if (this._tkp?.holdRepeat || this._tkp?.physical) {
                     this._tkpLongHeld = true;
-                    return;  // a held arrow: released when the long press ends (releaseHeld)
+                    return;  // a held arrow or extra key: released when the long press ends (releaseHeld)
                 }
                 if (this._extendedKeys.length > 0 && !this._hasAction && !this._keyval) {
                     // A character with symbols or accents: the picker types one on release, the key nothing
@@ -2585,7 +2715,9 @@ export default class TouchKeyboardPlus extends Extension {
             const releaseHeld = () => {
                 if (!this._tkpHeldKeyval)
                     return;
-                if (this._tkpStopRepeat) {
+                if (this._tkp?.physical) {
+                    pressExtraKey(keyboardOf(this), this._tkpHeldKeyval, false);
+                } else if (this._tkpStopRepeat) {
                     this._tkpStopRepeat();
                     this._tkpStopRepeat = null;
                 } else {
@@ -2596,7 +2728,10 @@ export default class TouchKeyboardPlus extends Extension {
             };
             longPress.connect('end', releaseHeld);
             longPress.connect('cancel', releaseHeld);
-            button.add_action(longPress);
+            // Not on the extra keys: they are held while other keys are tapped (Ctrl+C), and a recognized long
+            // press would end their hold and cancel the other key's tap
+            if (!(main && this._tkp?.physical))
+                button.add_action(longPress);
 
             if (main) {
                 button.connect('notify::pressed', () => {
@@ -2607,13 +2742,17 @@ export default class TouchKeyboardPlus extends Extension {
                         if (this._tkp?.holdRepeat && this._keyval && !this._tkpHeldKeyval) {
                             holdCursor(this, true);
                             const keyboard = keyboardOf(this);
-                            if (keyboard && completionActive(keyboard)) {
+                            if (keyboard && completionActive(keyboard) && heldModifiers.size === 0) {
                                 // Through Typing Booster (it sees the cursor move), repeated here while held
                                 this._tkpStopRepeat = repeatCursorKey(keyboard, this._keyval);
                             } else {
                                 // Held keys: down now, up on lift; the app repeats it in between
                                 keyboard?._keyboardController?.keyvalPress(this._keyval);
                             }
+                            this._tkpHeldKeyval = this._keyval;
+                        }
+                        if (this._tkp?.physical && this._keyval && !this._tkpHeldKeyval) {
+                            pressExtraKey(keyboardOf(this), this._keyval, true);  // up again on lift
                             this._tkpHeldKeyval = this._keyval;
                         }
                         if (!this._hasAction && !this._keyval)  // characters only, as on Android
@@ -2623,7 +2762,7 @@ export default class TouchKeyboardPlus extends Extension {
                         // A held arrow is released when the button stops being pressed, unless a long press took
                         // over (GNOME 51 reports "not pressed" when one is recognized; it ends with the gesture).
                         // Checked after the gesture's signals, so that a lost click cannot leave it repeating.
-                        if (this._tkp?.holdRepeat && this._tkpHeldKeyval) {
+                        if ((this._tkp?.holdRepeat || this._tkp?.physical) && this._tkpHeldKeyval) {
                             addPendingIdle(() => {
                                 if (!button.pressed && !this._tkpLongHeld)
                                     releaseHeld();
@@ -2651,7 +2790,7 @@ export default class TouchKeyboardPlus extends Extension {
                     endAction();  // released by the long press's end (or here, if the click comes first)
                     return;
                 }
-                if (main && this._tkp?.holdRepeat) {
+                if (main && (this._tkp?.holdRepeat || this._tkp?.physical)) {
                     releaseHeld();  // pressed and released already (the key is not sent again)
                     this.emit('released');
                     this._hideSubkeys();

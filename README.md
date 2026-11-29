@@ -16,9 +16,14 @@ GNOME's stock keyboard (they still get the long-press delay).
   and Enter (in the accent color) around the middle one, Shift on both sides of the bottom one with `,` and `.`
   after `m`, and `?123 emoji space ← → hide` below. Caps Lock latches, and tapping Shift twice also locks
   capitals; while they are locked, Shift and Caps Lock show in the accent color.
-- **Number pad** to the right of the letters, in landscape only (default) or also in portrait, with its own key
-  width and gap.
-- **Size**: the letter keys fill the width beside the number pad (default), or have a key width as a percentage of
+- **Number pad**, in landscape only (default) or also in portrait, with its own key width and gap.
+- **Extra keys** (optional): a column of Esc, Ctrl, Super and Alt that work like a hardware keyboard's, down while
+  touched and up when lifted. Hold Ctrl and tap C for Ctrl+C (any key works with them, arrows included); Super
+  tapped alone opens the overview. Shown in landscape only (default) or also in portrait, with their own key width
+  and gap.
+- **Arrangement**: the order of the letters, the number pad and the extra keys, left to right (by default: extra
+  keys, letters, number pad), set with up and down buttons in the preferences.
+- **Size**: the letter keys fill the width beside the other blocks (default), or have a key width as a percentage of
   GNOME's, placed left, center or right; height for landscape and portrait; space between keys.
 - **Look**: filled keys, borders only, or labels only (no border or background), and an Android-style bubble
   showing the key being pressed.

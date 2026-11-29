@@ -37,6 +37,84 @@ function choiceRow(settings, key, title, subtitle, choices) {
     return row;
 }
 
+const BLOCK_NAMES = {
+    'extra-keys': ['Extra keys', 'Esc, Ctrl, Super, Alt'],
+    'letters': ['Letters', 'The main keyboard'],
+    'numpad': ['Number pad', null],
+};
+const DEFAULT_BLOCK_ORDER = ['extra-keys', 'letters', 'numpad'];
+
+function blockOrder(settings) {
+    const order = settings.get_strv('block-order');
+    const known = Object.keys(BLOCK_NAMES);
+    return order.length === known.length && known.every(name => order.includes(name)) ? order
+        : DEFAULT_BLOCK_ORDER;
+}
+
+/** The blocks left to right, each moved with up and down buttons (easier than dragging on a touchscreen). */
+function arrangementGroup(settings) {
+    const group = new Adw.PreferencesGroup({
+        title: 'Arrangement',
+        description: 'The keyboard\'s blocks from left to right: the top one is leftmost. Blocks that are off, or ' +
+            'hidden in portrait, drop out.',
+    });
+    let rows = [];
+    const fill = () => {
+        rows.forEach(row => group.remove(row));
+        const order = blockOrder(settings);
+        const enabled = {
+            'extra-keys': settings.get_boolean('extra-keys-enabled'),
+            'letters': true,
+            'numpad': settings.get_boolean('numpad-enabled'),
+        };
+        rows = order.map((name, index) => {
+            const [title, subtitle] = BLOCK_NAMES[name];
+            const row = new Adw.ActionRow({title, subtitle: enabled[name] ? subtitle : 'Off'});
+            const move = (iconName, tooltip, to) => {
+                const button = new Gtk.Button({
+                    icon_name: iconName, tooltip_text: tooltip, valign: Gtk.Align.CENTER,
+                    sensitive: to >= 0 && to < order.length, css_classes: ['flat'],
+                });
+                button.connect('clicked', () => {
+                    const next = [...order];
+                    [next[index], next[to]] = [next[to], next[index]];
+                    settings.set_strv('block-order', next);
+                });
+                return button;
+            };
+            row.add_suffix(move('go-up-symbolic', 'Move left', index - 1));
+            row.add_suffix(move('go-down-symbolic', 'Move right', index + 1));
+            group.add(row);
+            return row;
+        });
+    };
+    fill();
+    for (const key of ['block-order', 'extra-keys-enabled', 'numpad-enabled'])
+        settings.connect(`changed::${key}`, fill);
+    return group;
+}
+
+/** A block beside the letters: shown or not, when, its key width and its gap. */
+function blockGroup(settings, prefix, title, subtitle, enabledKey = `${prefix}-enabled`) {
+    const group = new Adw.PreferencesGroup({title});
+    const enabled = switchRow(settings, enabledKey, title, subtitle);
+    group.add(enabled);
+    const rows = [
+        choiceRow(settings, `${prefix}-orientation`, 'Show in', null, [
+            ['landscape', 'Landscape only'], ['both', 'Landscape and portrait'],
+        ]),
+        spinRow(settings, `${prefix}-key-width`, 'Key width', 'Percentage of GNOME\'s key width', 50,
+            prefix === 'numpad' ? 200 : 300, 5),
+        spinRow(settings, `${prefix}-gap`, 'Gap',
+            'On the side towards the letters, as a percentage of GNOME\'s key width', 0, 200, 10),
+    ];
+    for (const row of rows) {
+        group.add(row);
+        enabled.bind_property('active', row, 'sensitive', GObject.BindingFlags.SYNC_CREATE);
+    }
+    return group;
+}
+
 const HELPER_URL = 'https://github.com/TimeLincoln/touch-keyboard-plus-swipe';
 
 function findHelper() {
@@ -207,7 +285,7 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
 
         const main = new Adw.PreferencesGroup({title: 'Main keyboard'});
         const fill = switchRow(settings, 'fill-width', 'Fill the width',
-            'Letter keys spread across the screen beside the number pad');
+            'Letter keys spread across the screen beside the other blocks');
         main.add(fill);
         const keyWidth = spinRow(settings, 'key-width', 'Key width',
             'Percentage of GNOME\'s key width (100 is GNOME\'s size)', 50, 300, 5);
@@ -226,21 +304,10 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
         page.add(swipeGroup(settings));
         page.add(suggestionsGroup());
 
-        const numpad = new Adw.PreferencesGroup({title: 'Number pad'});
-        const enabled = switchRow(settings, 'numpad-enabled', 'Number pad', 'To the right of the letters');
-        numpad.add(enabled);
-        const rows = [
-            choiceRow(settings, 'numpad-orientation', 'Show in', null, [
-                ['landscape', 'Landscape only'], ['both', 'Landscape and portrait'],
-            ]),
-            spinRow(settings, 'numpad-key-width', 'Key width', 'Percentage of GNOME\'s key width', 50, 200, 5),
-            spinRow(settings, 'numpad-gap', 'Gap', 'Before the number pad, as a percentage of GNOME\'s key width',
-                0, 200, 10),
-        ];
-        for (const row of rows) {
-            numpad.add(row);
-            enabled.bind_property('active', row, 'sensitive', GObject.BindingFlags.SYNC_CREATE);
-        }
-        page.add(numpad);
+        page.add(arrangementGroup(settings));
+        page.add(blockGroup(settings, 'numpad', 'Number pad', null));
+        page.add(blockGroup(settings, 'extra-keys', 'Extra keys',
+            'Esc, Ctrl, Super and Alt, working like a hardware keyboard\'s: hold Ctrl and tap C for Ctrl+C; ' +
+            'Super alone opens the overview'));
     }
 }
