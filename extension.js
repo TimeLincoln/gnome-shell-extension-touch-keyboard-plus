@@ -1456,7 +1456,7 @@ function queueCursorWork(work) {
 const LOOKUP_AFTER_RELEASE_MS = 250;  // after letting go of the spacebar
 let ownCursorUntil = 0;  // cursor moves made here (after splitting a word) are not the user moving the cursor
 let lookupId = 0;
-let cursorHeld = 0;  // the spacebar or an arrow key is held: the word is looked up when it is let go
+const cursorHolders = new Set();  // the spacebar or arrow keys held: the word is looked up when they are let go
 let lastSurrounding = null;
 let cursorMovedByUser = false;  // since the last typing: the next letters may be an edit inside a word
 let editingWord = false;  // letters are going straight into an existing word
@@ -1516,7 +1516,7 @@ function scheduleLookup(delay = lookupDelay()) {
     cancelLookup();
     lookupId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
         lookupId = 0;
-        if (!cursorHeld)
+        if (cursorHolders.size === 0)
             queueCursorWork(() => lookupWordAtCursor());
         return GLib.SOURCE_REMOVE;
     });
@@ -1533,14 +1533,19 @@ function cancelLookup() {
  * The spacebar slide or an arrow key started (true) or ended (false). Let go of the spacebar, the word is looked up
  * shortly after; let go of an arrow key, after the longer delay (it may be tapped again).
  */
-function holdCursor(held, delay = lookupDelay()) {
-    cursorHeld = Math.max(0, cursorHeld + (held ? 1 : -1));
+function holdCursor(holder, held, delay = lookupDelay()) {
+    if (held === cursorHolders.has(holder))
+        return;  // already so (a press or release reported twice)
+    if (held)
+        cursorHolders.add(holder);
+    else
+        cursorHolders.delete(holder);
     if (held) {
         cancelLookup();
         cursorMovedByUser = true;
         editingWord = false;
         clearWordFix();
-    } else if (!cursorHeld) {
+    } else if (cursorHolders.size === 0) {
         scheduleLookup(delay);
     }
 }
@@ -1562,7 +1567,7 @@ function onSurroundingText() {
     cursorMovedByUser = true;
     editingWord = false;
     clearWordFix();
-    if (anchor !== cursor || cursorHeld)
+    if (anchor !== cursor || cursorHolders.size > 0)
         return;  // a selection; or still moving (looked up when let go)
     scheduleLookup();
 }
@@ -1614,7 +1619,7 @@ function rankWithHelper(word, candidates) {
 
 async function lookupWordAtCursor() {
     const keyboard = Main.keyboard?.keyboardActor;
-    if (cursorHeld || !lookupAllowed(keyboard))
+    if (cursorHolders.size > 0 || !lookupAllowed(keyboard))
         return;
     const at = wordAtCursor();
     if (!at || [...at.word].length < 2)
@@ -1630,7 +1635,7 @@ async function lookupWordAtCursor() {
     words = [...new Set(words.map(w => shapeLike(at.word, w)))].filter(w => w !== at.word).slice(0, SUGGESTIONS_SHOWN);
     // The cursor may have moved on meanwhile
     const now = wordAtCursor();
-    if (cursorHeld || !lookupAllowed(keyboard) || now?.word !== at.word || words.length === 0)
+    if (cursorHolders.size > 0 || !lookupAllowed(keyboard) || now?.word !== at.word || words.length === 0)
         return;
     showWordFix(keyboard, at.word, words);
 }
@@ -1852,13 +1857,13 @@ function attachSpaceCursor(key) {
     const letGo = () => {
         if (held) {
             held = false;
-            holdCursor(false, REOPEN_AFTER_RELEASE_MS);
+            holdCursor(key, false, LOOKUP_AFTER_RELEASE_MS);
         }
     };
     pan.connect('recognize', () => {
         moved = 0;
         held = true;
-        holdCursor(true);
+        holdCursor(key, true);
         hidePreview();
         // As Gboard does, moving the cursor finishes the word being typed (Typing Booster's unfinished word)
         const keyboard = keyboardOf(key);
@@ -2501,8 +2506,10 @@ export default class TouchKeyboardPlus extends Extension {
                 this.emit('long-press');
                 if (!main)
                     return;
-                if (this._tkp?.holdRepeat)
+                if (this._tkp?.holdRepeat) {
+                    this._tkpLongHeld = true;
                     return;  // a held arrow: released when the long press ends (releaseHeld)
+                }
                 if (this._extendedKeys.length > 0 && !this._hasAction && !this._keyval) {
                     // A character with symbols or accents: the picker types one on release, the key nothing
                     this._tkpLongPressed = true;
@@ -2535,7 +2542,7 @@ export default class TouchKeyboardPlus extends Extension {
                     keyboardOf(this)?._keyboardController?.keyvalRelease(this._tkpHeldKeyval);
                 }
                 this._tkpHeldKeyval = 0;
-                holdCursor(false);
+                holdCursor(this, false);
             };
             longPress.connect('end', releaseHeld);
             longPress.connect('cancel', releaseHeld);
@@ -2546,8 +2553,9 @@ export default class TouchKeyboardPlus extends Extension {
                     if (button.pressed) {
                         this._tkpLongPressed = false;
                         this._tkpActionReleased = false;
+                        this._tkpLongHeld = false;
                         if (this._tkp?.holdRepeat && this._keyval && !this._tkpHeldKeyval) {
-                            holdCursor(true);
+                            holdCursor(this, true);
                             const keyboard = keyboardOf(this);
                             if (keyboard && completionActive(keyboard)) {
                                 // Through Typing Booster (it sees the cursor move), repeated here while held
@@ -2562,6 +2570,15 @@ export default class TouchKeyboardPlus extends Extension {
                             showPreview(button, text);
                     } else {
                         hidePreviewLater();
+                        // A held arrow is released when the button stops being pressed, unless a long press took
+                        // over (GNOME 51 reports "not pressed" when one is recognized; it ends with the gesture).
+                        // Checked after the gesture's signals, so that a lost click cannot leave it repeating.
+                        if (this._tkp?.holdRepeat && this._tkpHeldKeyval) {
+                            addPendingIdle(() => {
+                                if (!button.pressed && !this._tkpLongHeld)
+                                    releaseHeld();
+                            });
+                        }
                         // Not released here: in GNOME 51 the button reports "not pressed" as soon as a long
                         // press is recognized. The lift releases it: the click (tap) or the long press's end.
                         if (picker?.key === this)  // released: the selected symbol, if no event said so first
