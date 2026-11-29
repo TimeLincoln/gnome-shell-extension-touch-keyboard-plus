@@ -550,10 +550,18 @@ function searchEmoji(query) {
         results.push([score, entry.order, entry.char]);
     }
     results.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    return results.slice(0, MAX_RESULTS).map(r => r[2]);
+    return results.slice(0, MAX_RESULTS).map(r => withEmojiPresentation(r[2]));
 }
 
 let realCommit = null;  // the keyboard controller's own commit (set by _patchController)
+
+/**
+ * As GNOME's emoji panel does: emoji are shown and typed with the emoji presentation selector (U+FE0F), so that
+ * characters such as ❤ ☺ ✈ appear in colour rather than as text symbols.
+ */
+function withEmojiPresentation(emoji) {
+    return emoji.endsWith('\uFE0F') ? emoji : `${emoji}\uFE0F`;
+}
 
 /** The search bar on a keyboard's emoji panel, and the search strip shown above the letter keys while searching. */
 class EmojiSearch {
@@ -689,7 +697,7 @@ class EmojiSearch {
             this._recentSection = null;
         } else {
             this._recentSection ??= {first: null, label: '\u{1F558}'};
-            this._recentSection.keys = recent.map(label => ({label, variants: []}));
+            this._recentSection.keys = recent.map(emoji => ({label: withEmojiPresentation(emoji), variants: []}));
             if (!present)
                 selection._sections.unshift(this._recentSection);
         }
@@ -835,7 +843,8 @@ class EmojiSearch {
 const MAX_RECENT_EMOJI = 32;
 
 function recordRecentEmoji(emoji) {
-    // The panel's labels end with the emoji presentation selector (U+FE0F), the search's do not
+    // Kept without the emoji presentation selector (U+FE0F), so that the same emoji is never listed twice; it is
+    // added again when shown
     emoji = emoji?.replace(/\uFE0F$/, '');
     if (!ext || !emoji)
         return;

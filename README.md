@@ -39,6 +39,16 @@ GNOME's stock keyboard (they still get the long-press delay).
   tapped or reached; hiding it lasts until focus moves to another field. It can also show always, or behave like
   GNOME (only after touching the screen).
 
+## Screenshots
+
+The emoji panel, in Gboard's layout: back, the search bar, a tab per category with the recently used emoji first.
+
+![The emoji panel: back button, search bar and category tabs along the top, recently used emoji shown](screenshot-emoji.png)
+
+Searching for emoji: the letter keys type into the search, and results update as you type.
+
+![Emoji search: the query "happy" with matching emoji above the letter keys](screenshot-emoji-search.png)
+
 ## Install
 
 Requires GNOME Shell 51.
