@@ -72,6 +72,101 @@ function swipeGroup(settings) {
     return group;
 }
 
+// ---- word suggestions while tapping: IBus Typing Booster and a dictionary (system packages) ---------------------
+
+const BOOSTER_FILES = ['/usr/share/ibus/component/typing-booster.xml'];
+const DICTIONARY_FILES = [
+    '/usr/share/hunspell/en_US.dic', '/usr/share/hunspell/en_US-large.dic', '/usr/share/myspell/en_US.dic',
+    '/usr/share/myspell/dicts/en_US.dic',
+];
+
+// Package names by distribution family: [typing booster, US English dictionary, install command]
+const PACKAGES = [
+    [['arch', 'manjaro', 'endeavouros'], 'ibus-typing-booster', 'hunspell-en_us', 'sudo pacman -S --needed'],
+    [['debian', 'ubuntu', 'linuxmint', 'pop'], 'ibus-typing-booster', 'hunspell-en-us', 'sudo apt install'],
+    [['fedora', 'rhel', 'centos'], 'ibus-typing-booster', 'hunspell-en-US', 'sudo dnf install'],
+    [['opensuse', 'suse'], 'ibus-typing-booster', 'myspell-en_US', 'sudo zypper install'],
+];
+
+function exists(paths) {
+    return paths.some(path => GLib.file_test(path, GLib.FileTest.EXISTS));
+}
+
+/** The distribution's IDs from /etc/os-release (ID and ID_LIKE). */
+function distroIds() {
+    try {
+        const [, bytes] = GLib.file_get_contents('/etc/os-release');
+        const text = new TextDecoder().decode(bytes);
+        const value = key => text.match(new RegExp(`^${key}=["']?([^"'\\n]*)`, 'm'))?.[1] ?? '';
+        return `${value('ID')} ${value('ID_LIKE')}`.toLowerCase().split(/\s+/).filter(Boolean);
+    } catch {
+        return [];
+    }
+}
+
+function installCommand(needBooster, needDictionary) {
+    const ids = distroIds();
+    const entry = PACKAGES.find(([family]) => family.some(id => ids.includes(id)));
+    if (!entry)
+        return null;
+    const [, booster, dictionary, command] = entry;
+    const names = [needBooster && booster, needDictionary && dictionary].filter(Boolean);
+    return names.length ? `${command} ${names.join(' ')}` : null;
+}
+
+function statusRow(title, ok, okText, missingText) {
+    const row = new Adw.ActionRow({title, subtitle: ok ? okText : missingText});
+    row.add_prefix(new Gtk.Image({
+        icon_name: ok ? 'emblem-ok-symbolic' : 'dialog-warning-symbolic',
+        css_classes: [ok ? 'success' : 'warning'],
+    }));
+    return row;
+}
+
+function suggestionsGroup() {
+    const group = new Adw.PreferencesGroup({
+        title: 'Word suggestions',
+        description: 'Suggestions while tapping come from GNOME, with IBus Typing Booster. Both are system ' +
+            'packages, installed separately.',
+    });
+    const rows = [];
+    const sync = () => {
+        for (const row of rows.splice(0))
+            group.remove(row);
+        const booster = exists(BOOSTER_FILES);
+        const dictionary = exists(DICTIONARY_FILES);
+        rows.push(statusRow('IBus Typing Booster', booster, 'Installed',
+            'Not installed: no suggestions while tapping'));
+        rows.push(statusRow('English dictionary', dictionary, 'Installed',
+            'Not installed: Typing Booster only suggests words you have typed before'));
+        if (!booster || !dictionary) {
+            const command = installCommand(!booster, !dictionary);
+            const row = new Adw.ActionRow({
+                title: 'To install',
+                subtitle: command
+                    ? `${command}\nThen log out and back in.`
+                    : 'Install ibus-typing-booster and a US English Hunspell dictionary with your package ' +
+                      'manager, then log out and back in.',
+                subtitle_selectable: true,
+            });
+            if (command) {
+                const copy = new Gtk.Button({
+                    icon_name: 'edit-copy-symbolic', valign: Gtk.Align.CENTER,
+                    tooltip_text: 'Copy the command', css_classes: ['flat'],
+                });
+                copy.connect('clicked', () => copy.get_clipboard().set(command));
+                row.add_suffix(copy);
+            }
+            rows.push(row);
+        }
+        for (const row of rows)
+            group.add(row);
+    };
+    sync();
+    group.connect('map', sync);  // after installing, when the window is shown again
+    return group;
+}
+
 export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
@@ -126,6 +221,7 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
         page.add(main);
 
         page.add(swipeGroup(settings));
+        page.add(suggestionsGroup());
 
         const numpad = new Adw.PreferencesGroup({title: 'Number pad'});
         const enabled = switchRow(settings, 'numpad-enabled', 'Number pad', 'To the right of the letters');

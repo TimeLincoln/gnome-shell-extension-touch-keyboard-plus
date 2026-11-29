@@ -34,7 +34,8 @@ GNOME's stock keyboard (they still get the long-press delay).
   file, see below). While it is installed, the strip shows "Powered by FUTO Swipe" when it has no suggestions.
 - **Word suggestions while tapping**: GNOME's own, which appear in the same strip when IBus Typing Booster is
   installed (`ibus-typing-booster`; GNOME switches to it while the keyboard is open). It also needs a spelling
-  dictionary (`hunspell-en_us` on Arch and Manjaro), or it only suggests words you have typed before. Moving the
+  dictionary (`hunspell-en_us` on Arch and Manjaro), or it only suggests words you have typed before. Both are
+  system packages; the preferences show whether they are installed and the command to install them. Moving the
   cursor into or to the end of a word (arrow keys, the spacebar, or touching the field) gives that word back to
   Typing Booster: its suggestions appear, and picking one replaces the word. Swiped words
   and spaces go to the field directly, so Typing Booster cannot hold them back.
