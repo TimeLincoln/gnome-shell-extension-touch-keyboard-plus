@@ -13,9 +13,9 @@ GNOME's stock keyboard (they still get the long-press delay).
   and then its accents, the first selected; sliding left or right selects another, and releasing types the
   selected one. The cells are GNOME's key size whatever the key width. The delay is configurable (50–1500 ms).
 - **Gboard's tablet layout**, with Gboard's key widths: Tab and Backspace around the top letter row, Caps Lock
-  and Enter (in the accent colour) around the middle one, Shift on both sides of the bottom one with `,` and `.`
+  and Enter (in the accent color) around the middle one, Shift on both sides of the bottom one with `,` and `.`
   after `m`, and `?123 emoji space ← → hide` below. Caps Lock latches, and tapping Shift twice also locks
-  capitals; while they are locked, Shift and Caps Lock show in the accent colour.
+  capitals; while they are locked, Shift and Caps Lock show in the accent color.
 - **Number pad** to the right of the letters, in landscape only (default) or also in portrait, with its own key
   width and gap.
 - **Size**: the letter keys fill the width beside the number pad (default), or have a key width as a percentage of
@@ -117,7 +117,7 @@ It patches GNOME Shell's own keyboard (`js/ui/keyboard.js`); `extension.js` list
   (X11 apps, some Electron apps) are not covered.
 
 - Swipe typing: a `Clutter.PanGesture` on the letter pages takes over from the key's tap and long press once the
-  finger moves 40% of a key away; the path, normalised to the letter area, goes to the helper over its
+  finger moves 40% of a key away; the path, normalized to the letter area, goes to the helper over its
   stdin/stdout. The word goes through the keyboard's normal commit path, and the suggestion strip's `add`, `clear`
   and `setVisible` are replaced on the instance to place the FUTO Swipe credit.
 

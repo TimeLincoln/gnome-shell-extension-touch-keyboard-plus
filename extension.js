@@ -9,7 +9,7 @@
 //   Keyboard.prototype._relayout       keyboard height
 //   Keyboard.prototype._setActiveLevel the keyboard's width (fill, or letter key width) and position
 //   Keyboard.prototype._shouldShowEmoji the emoji key, always shown (GNOME's varies by field)
-//   Keyboard.prototype._setCurrentLevelLatched locked capitals: Shift and Caps Lock in the accent colour
+//   Keyboard.prototype._setCurrentLevelLatched locked capitals: Shift and Caps Lock in the accent color
 //   Key.prototype._init / _makeKey     symbol hints, the long-press delay, long press types the symbol
 //   KeyboardController.prototype.toggleDelete  Backspace as a real key press (GNOME's is ignored by some terminals)
 //   KeyboardController.prototype.commit / keyvalPress / keyvalRelease  typing into the emoji search while it is open
@@ -588,7 +588,7 @@ let realCommit = null;  // the keyboard controller's own commit (set by _patchCo
 
 /**
  * As GNOME's emoji panel does: emoji are shown and typed with the emoji presentation selector (U+FE0F), so that
- * characters such as ❤ ☺ ✈ appear in colour rather than as text symbols.
+ * characters such as ❤ ☺ ✈ appear in color rather than as text symbols.
  */
 function withEmojiPresentation(emoji) {
     return emoji.endsWith('\uFE0F') ? emoji : `${emoji}\uFE0F`;
@@ -1703,7 +1703,7 @@ export default class TouchKeyboardPlus extends Extension {
             return true;
         });
 
-        // Locked capitals: the Shift keys and the Caps Lock key fill with the accent colour; the Shift icon stays
+        // Locked capitals: the Shift keys and the Caps Lock key fill with the accent color; the Shift icon stays
         // (GNOME also swaps it for its caps-lock icon, the same as the Caps Lock key's)
         this._injections.overrideMethod(proto, '_setCurrentLevelLatched', () => function (layout, latched) {
             for (const key of layout?.shiftKeys ?? []) {

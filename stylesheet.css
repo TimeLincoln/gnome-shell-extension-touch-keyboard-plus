@@ -30,13 +30,13 @@
 }
 
 
-/* Enter in the accent colour (Gboard's pill shape left out: the same corners as the other keys) */
+/* Enter in the accent color (Gboard's pill shape left out: the same corners as the other keys) */
 #keyboard .keyboard-key.tkp-enter-key {
   background-color: -st-accent-color;
   color: #ffffff;
 }
 
-/* Locked capitals: Shift and Caps Lock in the accent colour */
+/* Locked capitals: Shift and Caps Lock in the accent color */
 #keyboard .keyboard-key.default-key:latched {
   background-color: -st-accent-color;
   color: #ffffff;
@@ -61,7 +61,7 @@
   border-color: -st-accent-color;
 }
 
-/* Key style: no border or background, only the labels; pressed and locked keys show in the accent colour */
+/* Key style: no border or background, only the labels; pressed and locked keys show in the accent color */
 #keyboard.tkp-plain .keyboard-key,
 #keyboard.tkp-plain .keyboard-key:hover,
 #keyboard.tkp-plain .keyboard-key:focus,
