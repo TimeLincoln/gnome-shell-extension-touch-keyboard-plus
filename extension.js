@@ -1097,6 +1097,7 @@ class SwipeHelper {
 let swipeHelper = null;
 let swipeInternal = false;  // set while the swipe code types, so that it is not taken for other input
 let swipeTrail = null;
+let swipeStripOwn = false;  // set while the swipe code fills or clears the suggestion strip
 
 function helper() {
     swipeHelper ??= new SwipeHelper();
@@ -1152,7 +1153,39 @@ function shapeWord(word, shape) {
     return word === 'i' || word.startsWith("i'") ? `I${word.slice(1)}` : word;
 }
 
+/**
+ * True when GNOME routes typing through IBus Typing Booster (its word completion for the on-screen keyboard). Swiped
+ * words then go to the field directly: through Typing Booster they would become its unfinished word, and its
+ * suggestions would replace the swipe's.
+ */
+function completionActive(keyboard) {
+    return !!keyboard._keyboardController?._oskCompletionEnabled && !!Main.inputMethod.currentFocus;
+}
+
+/**
+ * Takes Typing Booster's unfinished word (the letters tapped so far) out of the field and returns it, or '', for
+ * the caller to type together with the swiped word: two commits in a row reach the application as one update, in
+ * which only the last text counts.
+ */
+function takePreedit() {
+    const im = Main.inputMethod;
+    if (!im.currentFocus || !im.hasPreedit())
+        return '';
+    const text = im._preeditStr ?? '';
+    im.set_preedit_text(null, 0, 0, Clutter.PreeditResetMode.CLEAR);
+    im._context?.reset();  // Typing Booster forgets the word
+    im._preeditStr = null;
+    im._preeditVisible = false;
+    return text;
+}
+
 function typeText(keyboard, text) {
+    if (completionActive(keyboard)) {
+        Main.inputMethod.commit(text);
+        keyboard._disableAllModifiers?.();
+        keyboard._updateLevelFromHints(true);
+        return;
+    }
     swipeInternal = true;
     try {
         keyboard._keyboardController.commit(text, keyboard._modifiers).then(() => {
@@ -1190,9 +1223,18 @@ function deleteBefore(keyboard, n, then) {
 /** The swipe's alternatives in GNOME's suggestion strip: tapping one replaces the swiped word. */
 function showSwipeSuggestions(keyboard) {
     const last = keyboard._tkpSwipe.last;
-    keyboard.resetSuggestions();
-    if (!last)
-        return;
+    swipeStripOwn = true;
+    try {
+        keyboard.resetSuggestions();
+        if (last)
+            addSwipeSuggestions(keyboard, last);
+    } finally {
+        swipeStripOwn = false;
+    }
+    syncSwipeCredit(keyboard);
+}
+
+function addSwipeSuggestions(keyboard, last) {
     // As on Gboard: the typed word in the middle, the next best on either side
     const others = last.words.filter(w => w !== last.word);
     const shown = [others[0], last.word, others[1]].filter(Boolean).slice(0, SUGGESTIONS_SHOWN);
@@ -1219,17 +1261,27 @@ function markSwipeSuggestion(keyboard, word) {
     }
 }
 
-/** Any other input ends the swipe's suggestions (and its automatic space). */
-function swipeInputHappened() {
+/**
+ * Any other input ends the swipe's suggestions. Returns the text to type before `text`: a space when a letter or
+ * digit follows a swiped word directly, as on Gboard (punctuation attaches to the word).
+ */
+function swipeInputHappened(text = '') {
     if (swipeInternal)
-        return;
+        return '';
     const keyboard = Main.keyboard?.keyboardActor;
     const state = keyboard?._tkpSwipe;
     if (!state?.last)
-        return;
+        return '';
+    const prefix = /^[\p{L}\p{N}]/u.test(text) ? ' ' : '';
     state.last = null;
     state.typed = '';
-    keyboard.resetSuggestions();
+    swipeStripOwn = true;
+    try {
+        keyboard.resetSuggestions();
+    } finally {
+        swipeStripOwn = false;
+    }
+    return prefix;
 }
 
 function finishSwipe(keyboard, level, swipe) {
@@ -1260,7 +1312,10 @@ function finishSwipe(keyboard, level, swipe) {
         if (words.length === 0)
             return;
         const state = keyboard._tkpSwipe;
-        const text = (context.space ? ' ' : '') + words[0];
+        // Letters tapped just before (Typing Booster's unfinished word) are kept, with a space after them
+        const kept = completionActive(keyboard) ? takePreedit() : '';
+        const space = kept ? !/\s$/u.test(kept) : context.space;
+        const text = kept + (space ? ' ' : '') + words[0];
         typeText(keyboard, text);
         state.typed = `${(state.typed ?? '').slice(-200)}${text}`;
         state.last = {word: words[0], words};
@@ -1393,20 +1448,24 @@ function ensureSwipeStrip(keyboard) {
     });
     strip._tkpCredit = credit;
     strip.add_child(credit);
+    // The swipe's suggestions are cleared and hidden only by the swipe code (any key tap clears them): IBus
+    // (Typing Booster) clears and hides the strip whenever its own list changes, which came after a swipe
     const isSuggestion = child => child !== credit;
+    const ours = child => swipeStripOwn || !child._tkpSwipe;
     strip.add = function (word, callback) {
         const button = new St.Button({label: word, style_class: 'tkp-swipe-suggestion'});
+        button._tkpSwipe = swipeStripOwn;
         button.connect('clicked', () => callback());
         this.insert_child_below(button, credit);
         syncSwipeCredit(keyboard);
     };
     strip.clear = function () {
-        for (const child of this.get_children().filter(isSuggestion))
+        for (const child of this.get_children().filter(isSuggestion).filter(ours))
             child.destroy();
         syncSwipeCredit(keyboard);
     };
     strip.setVisible = function (visible) {
-        for (const child of this.get_children().filter(isSuggestion))
+        for (const child of this.get_children().filter(isSuggestion).filter(ours))
             child.visible = visible;
         syncSwipeCredit(keyboard);
     };
@@ -1683,7 +1742,7 @@ export default class TouchKeyboardPlus extends Extension {
         this._injections.overrideMethod(proto, 'commit', original => {
             realCommit = original;
             return function (text, modifiers) {
-                swipeInputHappened();
+                text = swipeInputHappened(text) + text;
                 if (this._tkpSearch?.active) {
                     this._tkpSearch.type(text);
                     return Promise.resolve();
