@@ -1630,6 +1630,85 @@ function attachSpaceCursor(key) {
     key.add_action(pan);
 }
 
+// ---- contractions among Typing Booster's suggestions ----------------------------------------------------------
+//
+// Typed without the apostrophe (the keyboard has none on its letter page), Typing Booster ranks contractions low or
+// not at all ("dont" gives font, dint, don, dot, donut, don't; "im" no I'm). The contraction is added in front; where
+// the word without the apostrophe is a word too (its, were, ill), right after it.
+
+const CONTRACTIONS = Object.fromEntries([
+    "I'm", "I'll", "I've", "I'd", "you're", "you'll", "you've", "you'd", "he's", "he'll", "he'd", "she's", "she'll",
+    "she'd", "it's", "it'll", "it'd", "we're", "we'll", "we've", "we'd", "they're", "they'll", "they've", "they'd",
+    "that's", "that'll", "that'd", "there's", "there'll", "there'd", "here's", "what's", "what'll", "what'd",
+    "who's", "who'll", "who'd", "where's", "where'd", "when's", "why's", "how's", "how'd", "let's", "isn't", "aren't",
+    "wasn't", "weren't", "don't", "doesn't", "didn't", "haven't", "hasn't", "hadn't", "won't", "wouldn't", "can't",
+    "couldn't", "shouldn't", "mustn't", "needn't", "mightn't", "ain't", "y'all", "o'clock", "ma'am",
+].map(c => [c.replace(/'/g, '').toLowerCase(), c]));
+// Words in their own right: the contraction goes second
+const CONTRACTION_WORDS = new Set(['ill', 'id', 'its', 'were', 'well', 'wed', 'hell', 'shell', 'shed', 'hed',
+    'lets', 'cant', 'wont', 'whos', 'wholl', 'whatd', 'hows', 'whys', 'thered', 'theyd', 'youd', 'itd']);
+
+function contractionFor(word) {
+    const contraction = CONTRACTIONS[word.toLowerCase()];
+    if (!contraction)
+        return null;
+    // A capital first letter carries over (Dont: Don't); I'm and I'll keep theirs
+    return /^\p{Lu}/u.test(word) ? contraction.charAt(0).toUpperCase() + contraction.slice(1) : contraction;
+}
+
+let contractionIdle = 0;
+
+/** After Typing Booster fills the strip: its unfinished word's contraction, if it has one. */
+function queueContraction(keyboard) {
+    if (contractionIdle)
+        return;
+    contractionIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        contractionIdle = 0;
+        addContraction(keyboard);
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+function addContraction(keyboard) {
+    const strip = keyboard._suggestions;
+    const credit = strip?._tkpCredit;
+    if (!credit)
+        return;
+    for (const child of strip.get_children().filter(c => c._tkpContraction))
+        child.destroy();
+    const word = Main.inputMethod.hasPreedit() ? Main.inputMethod._preeditStr ?? '' : '';
+    const contraction = contractionFor(word);
+    const booster = strip.get_children().filter(c => c !== credit && !c._tkpSwipe && c.visible);
+    if (!contraction || booster.length === 0)
+        return;
+    const clean = label => (label ?? '').replace(/[\u202a-\u202e]/g, '');
+    for (const child of booster.filter(c => clean(c.label) === contraction))
+        child.destroy();  // Typing Booster's own, further back
+    const button = new St.Button({label: contraction, style_class: 'tkp-swipe-suggestion'});
+    button._tkpContraction = true;
+    button.connect('clicked', () => {
+        // As Typing Booster does with its suggestions: the word, then a space
+        const wasReopened = reopened;
+        const after = textAfterCursor();
+        takePreedit();
+        Main.inputMethod.commit(`${contraction} `);
+        if (wasReopened && /^ /u.test(after))
+            Main.inputMethod.delete_surrounding(0, 1);
+        keyboard.resetSuggestions();
+        keyboard._updateLevelFromHints(true);
+    });
+    const remaining = strip.get_children().filter(c => c !== credit && !c._tkpSwipe && c.visible);
+    const asWord = CONTRACTION_WORDS.has(word.toLowerCase());
+    const sameWord = remaining.find(c => clean(c.label).toLowerCase() === word.toLowerCase());
+    if (asWord && sameWord)
+        strip.insert_child_above(button, sameWord);
+    else if (remaining.length)
+        strip.insert_child_below(button, remaining[0]);
+    else
+        strip.insert_child_below(button, credit);
+    syncSwipeCredit(keyboard);
+}
+
 /**
  * GNOME's suggestion strip, with "Powered by FUTO Swipe" at its right while it is empty and the helper is installed
  * (the model license asks for the notice; it also shows that swipe typing is available).
@@ -1659,6 +1738,8 @@ function ensureSwipeStrip(keyboard) {
             callback();
         });
         this.insert_child_below(button, credit);
+        if (!button._tkpSwipe)
+            queueContraction(keyboard);
         syncSwipeCredit(keyboard);
     };
     strip.clear = function () {
@@ -1731,6 +1812,10 @@ export default class TouchKeyboardPlus extends Extension {
         Main.inputMethod.disconnectObject(this);
         cancelReopen();
         lastSurrounding = null;
+        if (contractionIdle) {
+            GLib.source_remove(contractionIdle);
+            contractionIdle = 0;
+        }
         this._stopFocusWatch();
         removePendingSources();
         this._restoreShowMode();
