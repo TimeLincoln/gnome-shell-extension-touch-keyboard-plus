@@ -62,8 +62,13 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
         general.add(choiceRow(settings, 'key-style', 'Key style', null, [
             ['filled', 'Filled'], ['outline', 'Borders only'], ['plain', 'Labels only'],
         ]));
-        general.add(switchRow(settings, 'key-preview', 'Show the pressed key',
-            'A bubble above the key shows the character while you hold it'));
+        const preview = switchRow(settings, 'key-preview', 'Show the pressed key',
+            'A bubble above the key shows the character while you hold it');
+        general.add(preview);
+        const previewDelay = spinRow(settings, 'key-preview-delay', 'Keep it shown after release',
+            'Milliseconds, as on Android; the next key replaces it at once', 0, 500, 25);
+        preview.bind_property('active', previewDelay, 'sensitive', GObject.BindingFlags.SYNC_CREATE);
+        general.add(previewDelay);
         page.add(general);
 
         const main = new Adw.PreferencesGroup({title: 'Main keyboard'});

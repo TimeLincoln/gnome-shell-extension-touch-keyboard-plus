@@ -147,6 +147,7 @@ let preview = null;  // the pressed-key bubble, shared by all keys
 function showPreview(button, text) {
     if (!text || !ext?._settings.get_boolean('key-preview') || !button.mapped)
         return;
+    cancelPreviewHide();
     if (!preview) {
         preview = new St.Bin({
             style_class: 'tkp-key-preview',
@@ -165,11 +166,37 @@ function showPreview(button, text) {
     preview.show();
 }
 
+let previewHideId = 0;
+
+function cancelPreviewHide() {
+    if (previewHideId) {
+        GLib.source_remove(previewHideId);
+        previewHideId = 0;
+    }
+}
+
 function hidePreview() {
+    cancelPreviewHide();
     preview?.hide();
 }
 
+/** After the key is released: the bubble stays a moment (key-preview-delay), as on Android. */
+function hidePreviewLater() {
+    const delay = ext?._settings.get_int('key-preview-delay') ?? 0;
+    if (!preview?.visible || delay <= 0) {
+        hidePreview();
+        return;
+    }
+    cancelPreviewHide();
+    previewHideId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+        previewHideId = 0;
+        preview?.hide();
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
 function destroyPreview() {
+    cancelPreviewHide();
     preview?.destroy();
     preview = null;
 }
@@ -922,7 +949,7 @@ export default class TouchKeyboardPlus extends Extension {
         if (key === 'show-mode') {
             this._applyShowMode();
             this._syncFocusWatch();
-        } else if (key === 'key-preview') {
+        } else if (key === 'key-preview' || key === 'key-preview-delay') {
             hidePreview();
         } else if (key === 'key-style') {
             const keyboard = Main.keyboard?.keyboardActor;
@@ -1297,7 +1324,7 @@ export default class TouchKeyboardPlus extends Extension {
                         if (!this._hasAction && !this._keyval)  // characters only, as on Android
                             showPreview(button, text);
                     } else {
-                        hidePreview();
+                        hidePreviewLater();
                         // Not released here: in GNOME 51 the button reports "not pressed" as soon as a long
                         // press is recognized. The lift releases it: the click (tap) or the long press's end.
                         if (picker?.key === this)  // released: the selected symbol, if no event said so first

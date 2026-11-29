@@ -67,6 +67,12 @@
       <summary>Key style</summary>
       <description>filled: GNOME's key backgrounds; outline: only the keys' borders; plain (labels only): no border or background, only the labels (pressed and locked keys show in the accent colour).</description>
     </key>
+    <key name="key-preview-delay" type="i">
+      <range min="0" max="500"/>
+      <default>100</default>
+      <summary>Pressed key stays shown (ms)</summary>
+      <description>How long the pressed-key bubble stays after the key is released, as on Android. The next key replaces it at once.</description>
+    </key>
     <key name="recent-emoji" type="as">
       <default>[]</default>
       <summary>Recently used emoji</summary>
