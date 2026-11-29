@@ -40,6 +40,8 @@ GNOME's stock keyboard (they still get the long-press delay).
   spacebar, or touching the field), or you edit a word in the middle, suggestions for the whole word appear; picking
   one replaces it in one edit. The field is not touched otherwise (no undo steps, no lost formatting). They come from
   the Enchant spell checker (`enchant-2`, the same Hunspell dictionary), with contractions first ("dont": don't).
+  A correctly spelled word gets its other forms ("jump": jumps, jumped, jumping); with the swipe helper, also
+  common words one letter away ("pump").
   With the swipe helper installed, they are ranked by your own Typing Booster history, read-only (words you
   corrected before, words you use often), and by how common they are. Swiped words
   and spaces go to the field directly, so Typing Booster cannot hold them back.

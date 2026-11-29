@@ -1624,10 +1624,14 @@ async function lookupWordAtCursor() {
     const at = wordAtCursor();
     if (!at || [...at.word].length < 2)
         return;
+    const checked = await spellChecker().check(at.word);
     // Hyphen splits (quai-ck) only for hyphenated words
-    const candidates = (await spellChecker().suggest(at.word)).filter(w => !w.includes('-') || at.word.includes('-'));
+    let candidates = checked.suggestions.filter(w => !w.includes('-') || at.word.includes('-'));
+    // A correctly spelled word: the helper offers its other forms and similar common words
     let words = findHelper() ? await rankWithHelper(at.word, candidates) : null;
-    if (!words) {
+    if (checked.correct && !words?.length)  // without the helper (or an older one): the word's other forms
+        candidates = await wordForms(at.word);
+    if (!words?.length) {
         // Without the helper: the contraction first, then the spell checker's order
         const contraction = contractionFor(at.word);
         words = [contraction, ...candidates].filter(Boolean);
@@ -1638,6 +1642,45 @@ async function lookupWordAtCursor() {
     if (cursorHolders.size > 0 || !lookupAllowed(keyboard) || now?.word !== at.word || words.length === 0)
         return;
     showWordFix(keyboard, at.word, words);
+}
+
+/**
+ * Other forms of a correctly spelled word that the spell checker knows (jump: jumps, jumped, jumping; tries: try,
+ * tried), for when the swipe helper is not there to offer them.
+ */
+async function wordForms(typed) {
+    const w = typed.toLowerCase();
+    const forms = [];
+    const add = f => {
+        if ([...f].length > 1 && f !== w && !forms.includes(f))
+            forms.push(f);
+    };
+    const bases = [w];
+    for (const suffix of ['iest', 'ies', 'ied', 'ier', 'ing', 'est', 'ed', 'er', 'es', 'ly', 's', 'd']) {
+        if (w.length <= suffix.length + 1 || !w.endsWith(suffix))
+            continue;
+        const stem = w.slice(0, -suffix.length);
+        if (suffix.startsWith('i') && suffix !== 'ing') {
+            bases.push(`${stem}y`);
+            continue;
+        }
+        bases.push(stem, `${stem}e`);
+        if (stem.length > 2 && stem.at(-1) === stem.at(-2))
+            bases.push(stem.slice(0, -1));  // stopped: stop
+    }
+    for (const base of bases) {
+        add(base);
+        for (const suffix of ['s', 'es', 'ed', 'd', 'ing', 'er', 'est', 'ly'])
+            add(base + suffix);
+        if (base.length > 3 && base.endsWith('e'))  // make: making (not the: thing)
+            ['ing', 'ed', 'er', 'est'].forEach(suffix => add(base.slice(0, -1) + suffix));
+        if (base.length > 2 && base.endsWith('y'))
+            ['ies', 'ied', 'ier', 'iest', 'ily'].forEach(suffix => add(base.slice(0, -1) + suffix));
+        if (base.length > 2 && !'aeiouwxy'.includes(base.at(-1)))
+            ['ed', 'ing', 'er', 'est'].forEach(suffix => add(base + base.at(-1) + suffix));  // stop: stopped
+    }
+    const checked = await Promise.all(forms.map(f => spellChecker().check(f)));
+    return forms.filter((f, i) => checked[i].correct);
 }
 
 /** The suggestions for the word at the cursor, in the strip: the best in the middle, as with swipes. */
@@ -1736,25 +1779,32 @@ class SpellChecker {
                 const request = this._queue.shift();
                 if (request) {
                     GLib.source_remove(request.timeoutId);
-                    request.resolve(line.startsWith('&') ? line.slice(line.indexOf(':') + 1).split(',')
-                        .map(w => w.trim()).filter(w => w && !w.includes(' ')) : []);
+                    request.resolve({
+                        correct: /^[*+-]/.test(line),
+                        suggestions: line.startsWith('&') ? line.slice(line.indexOf(':') + 1).split(',')
+                            .map(w => w.trim()).filter(w => w && !w.includes(' ')) : [],
+                    });
                 }
             }
             this._read(proc);
         });
     }
 
-    /** Spelling suggestions for `word` ([] when it is spelled correctly or the checker is not installed). */
-    suggest(word) {
+    /**
+     * Checks `word`: {correct, suggestions}. Without the checker installed, or when it fails: not correct, no
+     * suggestions.
+     */
+    check(word) {
+        const none = {correct: false, suggestions: []};
         if (!this._proc && !this._start())
-            return Promise.resolve([]);
+            return Promise.resolve(none);
         return new Promise(resolve => {
             const request = {resolve, timeoutId: 0};
             request.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2000, () => {
                 const i = this._queue.indexOf(request);
                 if (i >= 0)
                     this._queue.splice(i, 1);
-                resolve([]);
+                resolve(none);
                 this.stop();  // out of step: start again next time
                 return GLib.SOURCE_REMOVE;
             });
@@ -1773,7 +1823,7 @@ class SpellChecker {
         this._proc = null;
         for (const request of this._queue.splice(0)) {
             GLib.source_remove(request.timeoutId);
-            request.resolve([]);
+            request.resolve({correct: false, suggestions: []});
         }
     }
 
