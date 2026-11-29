@@ -1369,7 +1369,7 @@ class SwipeTrail {
             const color = this._area.get_theme_node().get_foreground_color();
             const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
             cr.setSourceRGBA(color.red / 255, color.green / 255, color.blue / 255, 0.85);
-            cr.setLineWidth(6 * scale);
+            cr.setLineWidth(12 * scale);
             cr.setLineCap(1);  // round
             cr.setLineJoin(1);
             cr.moveTo(...points[0]);
