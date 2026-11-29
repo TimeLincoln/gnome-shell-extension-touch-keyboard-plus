@@ -5,17 +5,28 @@
   spacing: 3px;
 }
 
+/* Labels as on Gboard: letters and digits large and semibold; action keys (?123, Tab) smaller */
 #keyboard .keyboard-key {
   border-radius: 8px;
-  font-weight: normal;
+  font-size: 2.6em;
+  font-weight: 600;
 }
 
-/* The long-press symbol in the corner of a letter key */
+#keyboard .keyboard-key.default-key {
+  font-size: 1.6em;
+  font-weight: 600;
+}
+
+#keyboard .keyboard-key.default-key StIcon {
+  icon-size: 1.5em;
+}
+
+/* The long-press symbol in the corner of a letter key: a little over half the letter, nearly white */
 .keyboard-key .tkp-hint {
-  font-size: 0.5em;
-  font-weight: normal;
-  color: rgba(255, 255, 255, 0.55);
-  padding: 3px 6px 0 0;
+  font-size: 0.6em;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.85);
+  padding: 4px 8px 0 0;
 }
 
 
