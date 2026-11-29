@@ -297,7 +297,7 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
         main.add(switchRow(settings, 'symbol-hints', 'Long press for symbols and numbers',
             'Shows the symbol in the corner of each letter key; hold the key to type it'));
         main.add(spinRow(settings, 'long-press-delay', 'Long-press delay',
-            'Milliseconds before a held key types its symbol, shows accents, locks shift or repeats delete',
+            'Milliseconds before a held key types its symbol, shows accents or repeats delete',
             50, 1500, 25));
         page.add(main);
 

@@ -5,7 +5,7 @@
       <range min="50" max="1500"/>
       <default>350</default>
       <summary>Long-press delay (ms)</summary>
-      <description>How long a key must be held before its symbol, accents, shift lock or delete repeat start.</description>
+      <description>How long a key must be held before its symbol, accents or delete repeat start.</description>
     </key>
     <key name="symbol-hints" type="b">
       <default>true</default>

@@ -2729,8 +2729,9 @@ export default class TouchKeyboardPlus extends Extension {
             longPress.connect('end', releaseHeld);
             longPress.connect('cancel', releaseHeld);
             // Not on the extra keys: they are held while other keys are tapped (Ctrl+C), and a recognized long
-            // press would end their hold and cancel the other key's tap
-            if (!(main && this._tkp?.physical))
+            // press would end their hold and cancel the other key's tap. Not on Shift: holding it does not lock
+            // capitals (a double tap or Caps Lock does); it is a tap however long it is held.
+            if (!(main && (this._tkp?.physical || icon === 'osk-shift-symbolic')))
                 button.add_action(longPress);
 
             if (main) {
