@@ -1454,13 +1454,54 @@ function queueCursorWork(work) {
     cursorQueue = cursorQueue.then(work).catch(console.error);
 }
 
-const REOPEN_AFTER_RELEASE_MS = 250;  // after letting go of the spacebar or an arrow key
+const REOPEN_AFTER_RELEASE_MS = 250;
+let ownCursorUntil = 0;  // cursor moves made here (after splitting a word) do not reopen words
+
+/** Runs cursor moves made by the extension itself, which are not taken as the user moving the cursor. */
+function queueOwnCursorMoves(work) {
+    ownCursorUntil = Number.MAX_SAFE_INTEGER;
+    cancelReopen();
+    queueCursorWork(async () => {
+        try {
+            await work();
+        } finally {
+            ownCursorUntil = GLib.get_monotonic_time() + 500 * 1000;  // their surrounding-text updates still arrive
+        }
+    });
+}  // after letting go of the spacebar or an arrow key
 let reopenId = 0;
 let cursorHeld = 0;  // the spacebar or an arrow key is held: the word is reopened when it is let go
 let reopenBusy = false;
 let lastSurrounding = null;
 let reopened = false;  // Typing Booster holds a reopened word
 let pendingSpaceFix = false;  // a suggestion replaced a reopened word: Typing Booster adds a space after it
+
+/**
+ * Types `text` at the cursor within Typing Booster's word: the word's two parts with `text` between, the cursor
+ * after `text`. Returns false when the cursor is at the word's end (nothing to split).
+ */
+function splitPreedit(keyboard, text) {
+    const im = Main.inputMethod;
+    const chars = [...(im._preeditStr ?? '')];
+    const pos = im._preeditPos ?? chars.length;
+    if (pos <= 0 || pos >= chars.length)
+        return false;
+    const before = chars.slice(0, pos).join('');
+    const after = chars.slice(pos).join('');
+    takePreedit();
+    im.commit(before + text + after);
+    queueOwnCursorMoves(async () => {
+        for (let i = 0; i < [...after].length; i++) {
+            // eslint-disable-next-line no-await-in-loop
+            if (!await im.handleVirtualKey(Clutter.KEY_Left)) {
+                keyboard._keyboardController.keyvalPress(Clutter.KEY_Left);
+                keyboard._keyboardController.keyvalRelease(Clutter.KEY_Left);
+            }
+        }
+    });
+    keyboard._updateLevelFromHints(true);
+    return true;
+}
 
 /** The field's text after the cursor (Typing Booster's unfinished word is not part of it). */
 function textAfterCursor() {
@@ -1531,6 +1572,8 @@ function onSurroundingText() {
     }
     if (reopenBusy || text === null || !previous || previous.text !== text || previous.cursor === cursor)
         return;  // only the cursor moving, not typing
+    if (GLib.get_monotonic_time() < ownCursorUntil)
+        return;
     cancelReopen();
     if (anchor !== cursor || cursorHeld)
         return;  // a selection; or still moving (reopened when let go)
@@ -2091,9 +2134,14 @@ export default class TouchKeyboardPlus extends Extension {
             realCommit = original;
             return function (text, modifiers) {
                 text = swipeInputHappened(text) + text;
+                const keyboard = Main.keyboard?.keyboardActor;
+                // A space, punctuation or a digit with the cursor inside Typing Booster's word (a reopened word):
+                // it goes in at the cursor, splitting the word; Typing Booster would put it after the whole word
+                if (keyboard && !this._tkpSearch?.active && !modifiers?.size && completionActive(keyboard) &&
+                    Main.inputMethod.hasPreedit() && !/^[\p{L}\p{M}']/u.test(text) && splitPreedit(keyboard, text))
+                    return Promise.resolve();
                 // Space ends the word: what was tapped is typed as it is, with the space, past Typing Booster (which
                 // sometimes kept the space when it took the word as unfinished)
-                const keyboard = Main.keyboard?.keyboardActor;
                 if (text === ' ' && !this._tkpSearch?.active && !modifiers?.size && keyboard &&
                     completionActive(keyboard)) {
                     const wasReopened = reopened;
