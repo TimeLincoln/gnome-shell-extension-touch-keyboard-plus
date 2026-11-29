@@ -36,6 +36,8 @@ GNOME's stock keyboard (they still get the long-press delay).
   installed (`ibus-typing-booster`; GNOME switches to it while the keyboard is open). It also needs a spelling
   dictionary (`hunspell-en_us` on Arch and Manjaro), or it only suggests words you have typed before. Swiped words
   and spaces go to the field directly, so Typing Booster cannot hold them back.
+- **Slide along the spacebar to move the cursor**, as on Gboard: a character per step, left or right, in text
+  fields and terminals alike (it sends arrow key presses). A tap still types a space.
 - **Arrow keys repeat when held**, like hardware keys: pressed on touch, released on lift, so apps repeat them at
   your keyboard repeat settings.
 - **Backspace works in terminals.** It sends a real Backspace key press (held, it repeats). GNOME's asks the field

@@ -19,6 +19,7 @@
 //                                      to the original _syncEnabled, so it is these it consults that change)
 //   Keyboard._suggestions.add / clear / setVisible (instance) GNOME's suggestion strip, with the FUTO Swipe credit
 // Swipe typing: a Clutter.PanGesture on the letter pages, and the optional touch-keyboard-plus-swipe program.
+// Cursor movement: a horizontal Clutter.PanGesture on the space key.
 // Key, KeyContainer, AspectContainer and KeyboardController are not exported; they are taken from a live keyboard's actors.
 
 import Clutter from 'gi://Clutter';
@@ -1434,6 +1435,53 @@ function attachSwipe(keyboard, level) {
     level.add_action(pan);
 }
 
+// ---- moving the cursor along the spacebar --------------------------------------------------------------------
+
+const CURSOR_STEP = 0.3;  // finger travel per character, as a fraction of the key's height
+
+/**
+ * Sliding along the spacebar moves the cursor, a character per step, as on Gboard. A horizontal pan on the key
+ * takes over from its tap once the finger has moved a step; a tap still types a space.
+ */
+function attachSpaceCursor(key) {
+    const pan = new Clutter.PanGesture({pan_axis: Clutter.PanAxis.X, max_n_points: 1});
+    let moved = 0;
+    const step = () => Math.max(8, key.keyButton.height * CURSOR_STEP);
+    pan.connect('should-handle-sequence', () => {
+        if (keyboardOf(key)?._tkpSearch?.active)
+            return false;
+        pan.set_begin_threshold(Math.round(step()));
+        return true;
+    });
+    pan.connect('recognize', () => {
+        moved = 0;
+        hidePreview();
+        // As Gboard does, moving the cursor finishes the word being typed (Typing Booster's unfinished word)
+        const keyboard = keyboardOf(key);
+        if (keyboard && completionActive(keyboard)) {
+            const kept = takePreedit();
+            if (kept)
+                Main.inputMethod.commit(kept);
+        }
+    });
+    pan.connect('pan-update', () => {
+        const controller = keyboardOf(key)?._keyboardController;
+        if (!controller)
+            return;
+        const delta = pan.get_accumulated_delta();
+        const dx = delta?.get_x?.() ?? delta?.x ?? 0;
+        const target = Math.trunc(dx / step());
+        while (moved !== target) {
+            const keyval = target > moved ? Clutter.KEY_Right : Clutter.KEY_Left;
+            controller.keyvalPress(keyval);
+            controller.keyvalRelease(keyval);
+            moved += target > moved ? 1 : -1;
+        }
+    });
+    key.reactive = true;  // gestures only get touches on reactive actors
+    key.add_action(pan);
+}
+
 /**
  * GNOME's suggestion strip, with "Powered by FUTO Swipe" at its right while it is empty and the helper is installed
  * (the model license asks for the notice; it also shows that swipe typing is available).
@@ -1876,6 +1924,8 @@ export default class TouchKeyboardPlus extends Extension {
                 this._tkpLetter = params.commitString.toLowerCase();  // swipe typing's keys
             if (this._tkp?.numpad)
                 this.keyButton.add_style_class_name('tkp-numpad-key');
+            if (params?.commitString === ' ' && !this._tkp?.numpad)
+                attachSpaceCursor(this);  // slide along it to move the cursor
             if (this._tkp?.className)
                 this.keyButton.add_style_class_name(this._tkp.className);
             if (this._tkp?.capsLock)
