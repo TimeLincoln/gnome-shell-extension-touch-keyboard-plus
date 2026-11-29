@@ -20,6 +20,7 @@
 //   Keyboard._suggestions.add / clear / setVisible (instance) GNOME's suggestion strip, with the FUTO Swipe credit
 // Swipe typing: a Clutter.PanGesture on the letter pages, and the optional touch-keyboard-plus-swipe program.
 // Cursor movement: a horizontal Clutter.PanGesture on the space key.
+// Main.inputMethod 'surrounding-text-set': the word at the cursor goes back to Typing Booster for its suggestions.
 // Key, KeyContainer, AspectContainer and KeyboardController are not exported; they are taken from a live keyboard's actors.
 
 import Clutter from 'gi://Clutter';
@@ -1175,6 +1176,7 @@ function takePreedit() {
     const text = im._preeditStr ?? '';
     im.set_preedit_text(null, 0, 0, Clutter.PreeditResetMode.CLEAR);
     im._context?.reset();  // Typing Booster forgets the word
+    reopened = false;
     im._preeditStr = null;
     im._preeditVisible = false;
     return text;
@@ -1435,7 +1437,155 @@ function attachSwipe(keyboard, level) {
     level.add_action(pan);
 }
 
+// ---- suggestions for the word at the cursor (Typing Booster) --------------------------------------------------
+//
+// When the cursor stops in or at the end of a word (moved with the arrow keys, along the spacebar, or by touching
+// the field), the word is taken out of the field and typed again into Typing Booster, which then holds it as the
+// word being typed and shows its suggestions: picking one replaces the word. Anything else (typing, moving on)
+// gives the word back as it was. Not in terminals, which do not report their text.
+
+const REOPEN_DELAY_MS = 300;  // after the cursor stops
+let reopenId = 0;
+let reopenBusy = false;
+let lastSurrounding = null;
+let reopened = false;  // Typing Booster holds a reopened word
+let pendingSpaceFix = false;  // a suggestion replaced a reopened word: Typing Booster adds a space after it
+
+/** The field's text after the cursor (Typing Booster's unfinished word is not part of it). */
+function textAfterCursor() {
+    try {
+        const [text, cursor] = Main.inputMethod.getSurroundingText();
+        return text === null ? '' : [...text].slice(cursor).join('');
+    } catch {
+        return '';
+    }
+}
+
+function cancelReopen() {
+    if (reopenId) {
+        GLib.source_remove(reopenId);
+        reopenId = 0;
+    }
+}
+
+function onSurroundingText() {
+    let text, cursor, anchor;
+    try {
+        [text, cursor, anchor] = Main.inputMethod.getSurroundingText();
+    } catch {
+        return;
+    }
+    const previous = lastSurrounding;
+    lastSurrounding = {text, cursor};
+    if (pendingSpaceFix && text !== null && previous && previous.text !== text) {
+        // Typing Booster put a space after the suggestion; the field had one there already
+        pendingSpaceFix = false;
+        const chars = [...text];
+        if (/\s$/u.test(chars.slice(0, cursor).join('')) && /^ /u.test(chars.slice(cursor).join('')))
+            Main.inputMethod.delete_surrounding(0, 1);
+        return;
+    }
+    if (reopenBusy || text === null || !previous || previous.text !== text || previous.cursor === cursor)
+        return;  // only the cursor moving, not typing
+    cancelReopen();
+    if (anchor !== cursor)
+        return;  // a selection
+    reopenId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, REOPEN_DELAY_MS, () => {
+        reopenId = 0;
+        reopenWordAtCursor().catch(console.error);
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+async function reopenWordAtCursor() {
+    const keyboard = Main.keyboard?.keyboardActor;
+    if (!keyboard || !Main.keyboard.visible || !completionActive(keyboard) || Main.inputMethod.hasPreedit() ||
+        keyboard._keyboardController._purpose === Clutter.InputContentPurpose.TERMINAL || keyboard._tkpSearch?.active)
+        return;
+    const [text, cursor, anchor] = Main.inputMethod.getSurroundingText();
+    if (text === null || cursor !== anchor)
+        return;
+    const chars = [...text];
+    const before = chars.slice(0, cursor).join('');
+    const after = chars.slice(cursor).join('');
+    const left = before.match(/[\p{L}\p{M}']*$/u)[0].replace(/^'+/, '');
+    const right = after.match(/^[\p{L}\p{M}']*/u)[0].replace(/'+$/, '');
+    const word = [...(left + right)];
+    if (word.length < 2)
+        return;
+    reopenBusy = true;
+    pendingSpaceFix = false;
+    try {
+        Main.inputMethod.delete_surrounding(-[...left].length, word.length);
+        for (const ch of word) {
+            // eslint-disable-next-line no-await-in-loop
+            if (!await Main.inputMethod.handleVirtualKey(Clutter.unicode_to_keysym(ch.codePointAt(0))))
+                Main.inputMethod.commit(ch);  // not taken by Typing Booster: back into the field
+        }
+        // The cursor where it was within the word
+        for (let i = 0; i < [...right].length; i++) {
+            // eslint-disable-next-line no-await-in-loop
+            await Main.inputMethod.handleVirtualKey(Clutter.KEY_Left);
+        }
+        reopened = Main.inputMethod.hasPreedit();
+    } finally {
+        reopenBusy = false;
+        lastSurrounding = null;
+    }
+}
+
 // ---- moving the cursor along the spacebar --------------------------------------------------------------------
+
+let cursorQueue = Promise.resolve();
+
+/**
+ * Sends a cursor key (Left, Right). With Typing Booster it goes to IBus first, as GNOME's own typing does, so that
+ * Typing Booster sees the cursor move (and, with its "arrow keys reopen preedit" option, reopens the word the cursor
+ * reaches, with its suggestions); keys it does not take go to the application. In order, one after the other.
+ */
+function sendCursorKey(keyboard, keyval) {
+    const controller = keyboard?._keyboardController;
+    if (!controller)
+        return;
+    if (!completionActive(keyboard)) {
+        controller.keyvalPress(keyval);
+        controller.keyvalRelease(keyval);
+        return;
+    }
+    cursorQueue = cursorQueue.then(async () => {
+        if (!await Main.inputMethod.handleVirtualKey(keyval)) {
+            controller.keyvalPress(keyval);
+            controller.keyvalRelease(keyval);
+        }
+    }).catch(console.error);
+}
+
+const keyboardSettings = () => new Gio.Settings({schema_id: 'org.gnome.desktop.peripherals.keyboard'});
+
+/** A held cursor key with Typing Booster: repeated here at the keyboard repeat settings. Returns a stop function. */
+function repeatCursorKey(keyboard, keyval) {
+    sendCursorKey(keyboard, keyval);
+    let settings = null;
+    try {
+        settings = keyboardSettings();
+    } catch {}
+    if (settings && !settings.get_boolean('repeat'))
+        return () => {};
+    const delay = settings?.get_uint('delay') ?? 500;
+    const interval = Math.max(10, settings?.get_uint('repeat-interval') ?? 30);
+    let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+        id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, interval, () => {
+            sendCursorKey(keyboard, keyval);
+            return GLib.SOURCE_CONTINUE;
+        });
+        return GLib.SOURCE_REMOVE;
+    });
+    return () => {
+        if (id)
+            GLib.source_remove(id);
+        id = 0;
+    };
+}
 
 const CURSOR_STEP = 0.3;  // finger travel per character, as a fraction of the key's height
 
@@ -1465,16 +1615,14 @@ function attachSpaceCursor(key) {
         }
     });
     pan.connect('pan-update', () => {
-        const controller = keyboardOf(key)?._keyboardController;
-        if (!controller)
+        const keyboard = keyboardOf(key);
+        if (!keyboard?._keyboardController)
             return;
         const delta = pan.get_accumulated_delta();
         const dx = delta?.get_x?.() ?? delta?.x ?? 0;
         const target = Math.trunc(dx / step());
         while (moved !== target) {
-            const keyval = target > moved ? Clutter.KEY_Right : Clutter.KEY_Left;
-            controller.keyvalPress(keyval);
-            controller.keyvalRelease(keyval);
+            sendCursorKey(keyboard, target > moved ? Clutter.KEY_Right : Clutter.KEY_Left);
             moved += target > moved ? 1 : -1;
         }
     });
@@ -1503,7 +1651,13 @@ function ensureSwipeStrip(keyboard) {
     strip.add = function (word, callback) {
         const button = new St.Button({label: word, style_class: 'tkp-swipe-suggestion'});
         button._tkpSwipe = swipeStripOwn;
-        button.connect('clicked', () => callback());
+        button.connect('clicked', () => {
+            if (!button._tkpSwipe && reopened) {
+                reopened = false;
+                pendingSpaceFix = true;
+            }
+            callback();
+        });
         this.insert_child_below(button, credit);
         syncSwipeCredit(keyboard);
     };
@@ -1563,6 +1717,7 @@ export default class TouchKeyboardPlus extends Extension {
         this._patchKeyboard();
         this._applyShowMode();
         this._settings.connectObject('changed', (_settings, key) => this._onSettingChanged(key), this);
+        Main.inputMethod.connectObject('surrounding-text-set', () => onSurroundingText(), this);
         this._focusIdle = 0;
         this._watchingFocus = false;
         this._lastFocus = null;
@@ -1573,6 +1728,9 @@ export default class TouchKeyboardPlus extends Extension {
 
     disable() {
         this._settings.disconnectObject(this);
+        Main.inputMethod.disconnectObject(this);
+        cancelReopen();
+        lastSurrounding = null;
         this._stopFocusWatch();
         removePendingSources();
         this._restoreShowMode();
@@ -1796,7 +1954,12 @@ export default class TouchKeyboardPlus extends Extension {
                 const keyboard = Main.keyboard?.keyboardActor;
                 if (text === ' ' && !this._tkpSearch?.active && !modifiers?.size && keyboard &&
                     completionActive(keyboard)) {
-                    Main.inputMethod.commit(`${takePreedit()} `);
+                    const wasReopened = reopened;
+                    const after = textAfterCursor();
+                    const kept = takePreedit();
+                    Main.inputMethod.commit(`${kept} `);
+                    if (wasReopened && kept && /^ /u.test(after))
+                        Main.inputMethod.delete_surrounding(0, 1);  // a reopened word had its space already
                     keyboard._updateLevelFromHints(true);
                     return Promise.resolve();
                 }
@@ -1997,7 +2160,12 @@ export default class TouchKeyboardPlus extends Extension {
             const releaseHeld = () => {
                 if (!this._tkpHeldKeyval)
                     return;
-                keyboardOf(this)?._keyboardController?.keyvalRelease(this._tkpHeldKeyval);
+                if (this._tkpStopRepeat) {
+                    this._tkpStopRepeat();
+                    this._tkpStopRepeat = null;
+                } else {
+                    keyboardOf(this)?._keyboardController?.keyvalRelease(this._tkpHeldKeyval);
+                }
                 this._tkpHeldKeyval = 0;
             };
             longPress.connect('end', releaseHeld);
@@ -2010,8 +2178,14 @@ export default class TouchKeyboardPlus extends Extension {
                         this._tkpLongPressed = false;
                         this._tkpActionReleased = false;
                         if (this._tkp?.holdRepeat && this._keyval && !this._tkpHeldKeyval) {
-                            // Held keys: down now, up on lift; the app repeats it in between
-                            keyboardOf(this)?._keyboardController?.keyvalPress(this._keyval);
+                            const keyboard = keyboardOf(this);
+                            if (keyboard && completionActive(keyboard)) {
+                                // Through Typing Booster (it sees the cursor move), repeated here while held
+                                this._tkpStopRepeat = repeatCursorKey(keyboard, this._keyval);
+                            } else {
+                                // Held keys: down now, up on lift; the app repeats it in between
+                                keyboard?._keyboardController?.keyvalPress(this._keyval);
+                            }
                             this._tkpHeldKeyval = this._keyval;
                         }
                         if (!this._hasAction && !this._keyval)  // characters only, as on Android
