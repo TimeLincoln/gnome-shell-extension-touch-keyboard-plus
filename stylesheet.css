@@ -93,7 +93,8 @@
 }
 
 .tkp-key-preview StLabel {
-  font-size: 2.2em;
+  font-size: 3em;
+  font-weight: 600;
 }
 
 /* Long-press symbol picker: the selected symbol is typed on release */
@@ -113,7 +114,8 @@
 }
 
 .tkp-picker-cell {
-  font-size: 1.6em;
+  font-size: 2.6em;
+  font-weight: 600;
   color: #ffffff;
 }
 
