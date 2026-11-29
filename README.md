@@ -33,7 +33,9 @@ GNOME's stock keyboard (they still get the long-press delay).
   separate [touch-keyboard-plus-swipe](https://github.com/TimeLincoln/touch-keyboard-plus-swipe) helper (one
   file, see below). While it is installed, the strip shows "Powered by FUTO Swipe" when it has no suggestions.
 - **Word suggestions while tapping**: GNOME's own, which appear in the same strip when IBus Typing Booster is
-  installed (`ibus-typing-booster`; GNOME switches to it while the keyboard is open).
+  installed (`ibus-typing-booster`; GNOME switches to it while the keyboard is open). It also needs a spelling
+  dictionary (`hunspell-en_us` on Arch and Manjaro), or it only suggests words you have typed before. Swiped words
+  and spaces go to the field directly, so Typing Booster cannot hold them back.
 - **Arrow keys repeat when held**, like hardware keys: pressed on touch, released on lift, so apps repeat them at
   your keyboard repeat settings.
 - **Backspace works in terminals.** It sends a real Backspace key press (held, it repeats). GNOME's asks the field
