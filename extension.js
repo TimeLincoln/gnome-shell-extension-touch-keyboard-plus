@@ -20,7 +20,7 @@
 //   Keyboard._suggestions.add / clear / setVisible (instance) GNOME's suggestion strip, with the FUTO Swipe credit
 // Swipe typing: a Clutter.PanGesture on the letter pages, and the optional touch-keyboard-plus-swipe program.
 // Cursor movement: a horizontal Clutter.PanGesture on the space key.
-// Main.inputMethod 'surrounding-text-set': the word at the cursor goes back to Typing Booster for its suggestions.
+// Main.inputMethod 'surrounding-text-set': the word at the cursor is looked up (Enchant, ranked by the helper).
 // Key, KeyContainer, AspectContainer and KeyboardController are not exported; they are taken from a live keyboard's actors.
 
 import Clutter from 'gi://Clutter';
@@ -1176,7 +1176,6 @@ function takePreedit() {
     const text = im._preeditStr ?? '';
     im.set_preedit_text(null, 0, 0, Clutter.PreeditResetMode.CLEAR);
     im._context?.reset();  // Typing Booster forgets the word
-    reopened = false;
     im._preeditStr = null;
     im._preeditVisible = false;
     return text;
@@ -1437,30 +1436,35 @@ function attachSwipe(keyboard, level) {
     level.add_action(pan);
 }
 
-// ---- suggestions for the word at the cursor (Typing Booster) --------------------------------------------------
+// ---- suggestions for the word at the cursor ------------------------------------------------------------------
 //
-// When the cursor stops in or at the end of a word (moved with the arrow keys, along the spacebar, or by touching
-// the field), the word is taken out of the field and typed again into Typing Booster, which then holds it as the
-// word being typed and shows its suggestions: picking one replaces the word. Anything else (typing, moving on)
-// gives the word back as it was. Not in terminals, which do not report their text.
+// When the cursor stops in or at the end of a word (arrow keys, the spacebar, touching the field), or a word is
+// edited in the middle, the word is looked up without touching the field: Enchant's spell checker (the Hunspell
+// dictionary Typing Booster uses) gives the candidates, and the swipe helper, when installed, ranks them by the
+// user's own Typing Booster history (read-only: past corrections, words used often) and by how common they are.
+// They show in the suggestion strip; picking one replaces the word in one edit. Letters typed inside an existing
+// word go straight to the field, so Typing Booster does not start a separate word there. Not in terminals, which do
+// not report their text.
 
-/**
- * Reopening a word, cursor keys and finishing a word run one after another: a reopen retypes its word key by key, and
- * a cursor key arriving in between would put it in the middle.
- */
+/** Cursor keys and the extension's own edits run one after another, in order. */
 let cursorQueue = Promise.resolve();
 
 function queueCursorWork(work) {
     cursorQueue = cursorQueue.then(work).catch(console.error);
 }
 
-const REOPEN_AFTER_RELEASE_MS = 250;
-let ownCursorUntil = 0;  // cursor moves made here (after splitting a word) do not reopen words
+const LOOKUP_AFTER_RELEASE_MS = 250;  // after letting go of the spacebar
+let ownCursorUntil = 0;  // cursor moves made here (after splitting a word) are not the user moving the cursor
+let lookupId = 0;
+let cursorHeld = 0;  // the spacebar or an arrow key is held: the word is looked up when it is let go
+let lastSurrounding = null;
+let cursorMovedByUser = false;  // since the last typing: the next letters may be an edit inside a word
+let editingWord = false;  // letters are going straight into an existing word
 
 /** Runs cursor moves made by the extension itself, which are not taken as the user moving the cursor. */
 function queueOwnCursorMoves(work) {
     ownCursorUntil = Number.MAX_SAFE_INTEGER;
-    cancelReopen();
+    cancelLookup();
     queueCursorWork(async () => {
         try {
             await work();
@@ -1468,13 +1472,7 @@ function queueOwnCursorMoves(work) {
             ownCursorUntil = GLib.get_monotonic_time() + 500 * 1000;  // their surrounding-text updates still arrive
         }
     });
-}  // after letting go of the spacebar or an arrow key
-let reopenId = 0;
-let cursorHeld = 0;  // the spacebar or an arrow key is held: the word is reopened when it is let go
-let reopenBusy = false;
-let lastSurrounding = null;
-let reopened = false;  // Typing Booster holds a reopened word
-let pendingSpaceFix = false;  // a suggestion replaced a reopened word: Typing Booster adds a space after it
+}
 
 /**
  * Types `text` at the cursor within Typing Booster's word: the word's two parts with `text` between, the cursor
@@ -1503,18 +1501,8 @@ function splitPreedit(keyboard, text) {
     return true;
 }
 
-/** The field's text after the cursor (Typing Booster's unfinished word is not part of it). */
-function textAfterCursor() {
-    try {
-        const [text, cursor] = Main.inputMethod.getSurroundingText();
-        return text === null ? '' : [...text].slice(cursor).join('');
-    } catch {
-        return '';
-    }
-}
-
-/** After the cursor stops: longer than the key repeat delay, so repeated arrow taps do not reopen words. */
-function reopenDelay() {
+/** After the cursor stops: longer than the key repeat delay, so repeated arrow taps do not look up every word. */
+function lookupDelay() {
     let delay = 500, interval = 30;
     try {
         const settings = keyboardSettings();
@@ -1524,32 +1512,36 @@ function reopenDelay() {
     return Math.max(400, delay + 4 * interval);
 }
 
-function scheduleReopen(delay = reopenDelay()) {
-    cancelReopen();
-    reopenId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
-        reopenId = 0;
+function scheduleLookup(delay = lookupDelay()) {
+    cancelLookup();
+    lookupId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+        lookupId = 0;
         if (!cursorHeld)
-            queueCursorWork(() => reopenWordAtCursor());
+            queueCursorWork(() => lookupWordAtCursor());
         return GLib.SOURCE_REMOVE;
     });
 }
 
-/**
- * The spacebar slide or an arrow key started (true) or ended (false). Let go of the spacebar, the word is reopened
- * shortly after; let go of an arrow key, after the longer delay (it may be tapped again).
- */
-function holdCursor(held, delay = reopenDelay()) {
-    cursorHeld = Math.max(0, cursorHeld + (held ? 1 : -1));
-    if (held)
-        cancelReopen();
-    else if (!cursorHeld)
-        scheduleReopen(delay);
+function cancelLookup() {
+    if (lookupId) {
+        GLib.source_remove(lookupId);
+        lookupId = 0;
+    }
 }
 
-function cancelReopen() {
-    if (reopenId) {
-        GLib.source_remove(reopenId);
-        reopenId = 0;
+/**
+ * The spacebar slide or an arrow key started (true) or ended (false). Let go of the spacebar, the word is looked up
+ * shortly after; let go of an arrow key, after the longer delay (it may be tapped again).
+ */
+function holdCursor(held, delay = lookupDelay()) {
+    cursorHeld = Math.max(0, cursorHeld + (held ? 1 : -1));
+    if (held) {
+        cancelLookup();
+        cursorMovedByUser = true;
+        editingWord = false;
+        clearWordFix();
+    } else if (!cursorHeld) {
+        scheduleLookup(delay);
     }
 }
 
@@ -1562,59 +1554,236 @@ function onSurroundingText() {
     }
     const previous = lastSurrounding;
     lastSurrounding = {text, cursor};
-    if (pendingSpaceFix && text !== null && previous && previous.text !== text) {
-        // Typing Booster put a space after the suggestion; the field had one there already
-        pendingSpaceFix = false;
-        const chars = [...text];
-        if (/\s$/u.test(chars.slice(0, cursor).join('')) && /^ /u.test(chars.slice(cursor).join('')))
-            Main.inputMethod.delete_surrounding(0, 1);
-        return;
-    }
-    if (reopenBusy || text === null || !previous || previous.text !== text || previous.cursor === cursor)
+    if (text === null || !previous || previous.text !== text || previous.cursor === cursor)
         return;  // only the cursor moving, not typing
     if (GLib.get_monotonic_time() < ownCursorUntil)
         return;
-    cancelReopen();
+    cancelLookup();
+    cursorMovedByUser = true;
+    editingWord = false;
+    clearWordFix();
     if (anchor !== cursor || cursorHeld)
-        return;  // a selection; or still moving (reopened when let go)
-    scheduleReopen();
+        return;  // a selection; or still moving (looked up when let go)
+    scheduleLookup();
 }
 
-async function reopenWordAtCursor() {
-    const keyboard = Main.keyboard?.keyboardActor;
-    if (cursorHeld || !keyboard || !Main.keyboard.visible || !completionActive(keyboard) || Main.inputMethod.hasPreedit() ||
-        keyboard._keyboardController._purpose === Clutter.InputContentPurpose.TERMINAL || keyboard._tkpSearch?.active)
-        return;
-    const [text, cursor, anchor] = Main.inputMethod.getSurroundingText();
-    if (text === null || cursor !== anchor)
-        return;
-    const chars = [...text];
-    const before = chars.slice(0, cursor).join('');
-    const after = chars.slice(cursor).join('');
-    const left = before.match(/[\p{L}\p{M}']*$/u)[0].replace(/^'+/, '');
-    const right = after.match(/^[\p{L}\p{M}']*/u)[0].replace(/'+$/, '');
-    const word = [...(left + right)];
-    if (word.length < 2)
-        return;
-    reopenBusy = true;
-    pendingSpaceFix = false;
+/** The word around the cursor, from the field's text: {left, right, word}, or null. */
+function wordAtCursor() {
+    let text, cursor, anchor;
     try {
-        Main.inputMethod.delete_surrounding(-[...left].length, word.length);
-        for (const ch of word) {
-            // eslint-disable-next-line no-await-in-loop
-            if (!await Main.inputMethod.handleVirtualKey(Clutter.unicode_to_keysym(ch.codePointAt(0))))
-                Main.inputMethod.commit(ch);  // not taken by Typing Booster: back into the field
-        }
-        // The cursor where it was within the word
-        for (let i = 0; i < [...right].length; i++) {
-            // eslint-disable-next-line no-await-in-loop
-            await Main.inputMethod.handleVirtualKey(Clutter.KEY_Left);
-        }
-        reopened = Main.inputMethod.hasPreedit();
-    } finally {
-        reopenBusy = false;
-        lastSurrounding = null;
+        [text, cursor, anchor] = Main.inputMethod.getSurroundingText();
+    } catch {
+        return null;
     }
+    if (text === null || cursor !== anchor)
+        return null;
+    const chars = [...text];
+    const left = chars.slice(0, cursor).join('').match(/[\p{L}\p{M}']*$/u)[0].replace(/^'+/, '');
+    const right = chars.slice(cursor).join('').match(/^[\p{L}\p{M}']*/u)[0].replace(/'+$/, '');
+    const word = left + right;
+    return /\p{L}/u.test(word) ? {left, right, word} : null;
+}
+
+/** Whether the cursor is in or right after a word in the field (typing there edits that word). */
+function cursorInWord() {
+    const at = wordAtCursor();
+    return !!at && (at.left.length > 0 || at.right.length > 0);
+}
+
+function lookupAllowed(keyboard) {
+    return !!keyboard && Main.keyboard.visible && !!Main.inputMethod.currentFocus && !Main.inputMethod.hasPreedit() &&
+        keyboard._keyboardController?._purpose !== Clutter.InputContentPurpose.TERMINAL && !keyboard._tkpSearch?.active;
+}
+
+/** As the word is written: capitals, or a capital first letter. */
+function shapeLike(word, candidate) {
+    if ([...word].length > 1 && word === word.toUpperCase() && word !== word.toLowerCase())
+        return candidate.toUpperCase();
+    if (/^\p{Lu}/u.test(word))
+        return candidate.charAt(0).toUpperCase() + candidate.slice(1);
+    return candidate;
+}
+
+function rankWithHelper(word, candidates) {
+    return new Promise(resolve => {
+        helper().request(`RANK\t${word}\t${candidates.join('\t')}`, line => {
+            resolve(line?.startsWith('WORDS\t') ? line.split('\t').slice(1).filter(Boolean) : null);
+        });
+    });
+}
+
+async function lookupWordAtCursor() {
+    const keyboard = Main.keyboard?.keyboardActor;
+    if (cursorHeld || !lookupAllowed(keyboard))
+        return;
+    const at = wordAtCursor();
+    if (!at || [...at.word].length < 2)
+        return;
+    // Hyphen splits (quai-ck) only for hyphenated words
+    const candidates = (await spellChecker().suggest(at.word)).filter(w => !w.includes('-') || at.word.includes('-'));
+    let words = findHelper() ? await rankWithHelper(at.word, candidates) : null;
+    if (!words) {
+        // Without the helper: the contraction first, then the spell checker's order
+        const contraction = contractionFor(at.word);
+        words = [contraction, ...candidates].filter(Boolean);
+    }
+    words = [...new Set(words.map(w => shapeLike(at.word, w)))].filter(w => w !== at.word).slice(0, SUGGESTIONS_SHOWN);
+    // The cursor may have moved on meanwhile
+    const now = wordAtCursor();
+    if (cursorHeld || !lookupAllowed(keyboard) || now?.word !== at.word || words.length === 0)
+        return;
+    showWordFix(keyboard, at.word, words);
+}
+
+/** The suggestions for the word at the cursor, in the strip: the best in the middle, as with swipes. */
+function showWordFix(keyboard, word, words) {
+    const state = keyboard._tkpSwipe ??= {last: null, typed: ''};
+    state.last = null;
+    state.fix = {word, words};
+    swipeStripOwn = true;
+    try {
+        keyboard.resetSuggestions();
+        const shown = [words[1], words[0], words[2]].filter(Boolean);
+        for (const candidate of shown)
+            keyboard.addSuggestion(candidate, () => replaceWordAtCursor(keyboard, word, candidate));
+    } finally {
+        swipeStripOwn = false;
+    }
+    markSwipeSuggestion(keyboard, words[0]);
+    syncSwipeCredit(keyboard);
+}
+
+function clearWordFix() {
+    const keyboard = Main.keyboard?.keyboardActor;
+    const state = keyboard?._tkpSwipe;
+    if (!state?.fix)
+        return;
+    state.fix = null;
+    swipeStripOwn = true;
+    try {
+        keyboard.resetSuggestions();
+    } finally {
+        swipeStripOwn = false;
+    }
+}
+
+/** Replaces the word at the cursor (if it is still `word`) with `replacement`, in one edit. */
+function replaceWordAtCursor(keyboard, word, replacement) {
+    const at = wordAtCursor();
+    clearWordFix();
+    if (!at || at.word !== word || Main.inputMethod.hasPreedit())
+        return;
+    Main.inputMethod.delete_surrounding(-[...at.left].length, [...at.word].length);
+    Main.inputMethod.commit(replacement);
+    editingWord = false;
+    cursorMovedByUser = false;
+    keyboard._updateLevelFromHints(true);
+}
+
+/**
+ * Enchant's spell checker (`enchant-2 -a`, the ispell pipe protocol), with the US English dictionary: one word per
+ * line in, its suggestions out. Started when first needed.
+ */
+class SpellChecker {
+    constructor() {
+        this._proc = null;
+        this._queue = [];
+    }
+
+    _start() {
+        const path = GLib.find_program_in_path('enchant-2');
+        if (!path)
+            return false;
+        try {
+            this._proc = Gio.Subprocess.new([path, '-d', 'en_US', '-a'],
+                Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+        } catch (e) {
+            console.warn(`Touch Keyboard Plus: cannot start enchant-2: ${e.message}`);
+            return false;
+        }
+        const proc = this._proc;
+        this._cancellable = new Gio.Cancellable();
+        this._stdin = proc.get_stdin_pipe();
+        this._stdout = new Gio.DataInputStream({base_stream: proc.get_stdout_pipe(), close_base_stream: true});
+        this._header = true;
+        this._read(proc);
+        proc.wait_async(null, () => {
+            if (this._proc === proc)
+                this._stopped();
+        });
+        return true;
+    }
+
+    _read(proc) {
+        this._stdout.read_line_async(GLib.PRIORITY_DEFAULT, this._cancellable, (stream, result) => {
+            let line;
+            try {
+                [line] = stream.read_line_finish_utf8(result);
+            } catch {
+                return;
+            }
+            if (line === null || this._proc !== proc)
+                return;
+            if (this._header) {
+                this._header = false;  // "@(#) International Ispell Version ..."
+            } else if (line !== '') {
+                // "*" or "+ root" or "-": correct; "& word n offset: a, b": suggestions; "# word offset": none
+                const request = this._queue.shift();
+                if (request) {
+                    GLib.source_remove(request.timeoutId);
+                    request.resolve(line.startsWith('&') ? line.slice(line.indexOf(':') + 1).split(',')
+                        .map(w => w.trim()).filter(w => w && !w.includes(' ')) : []);
+                }
+            }
+            this._read(proc);
+        });
+    }
+
+    /** Spelling suggestions for `word` ([] when it is spelled correctly or the checker is not installed). */
+    suggest(word) {
+        if (!this._proc && !this._start())
+            return Promise.resolve([]);
+        return new Promise(resolve => {
+            const request = {resolve, timeoutId: 0};
+            request.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2000, () => {
+                const i = this._queue.indexOf(request);
+                if (i >= 0)
+                    this._queue.splice(i, 1);
+                resolve([]);
+                this.stop();  // out of step: start again next time
+                return GLib.SOURCE_REMOVE;
+            });
+            this._queue.push(request);
+            try {
+                // "^" makes the line a word to check, whatever it starts with
+                this._stdin.write_all(new TextEncoder().encode(`^${word}\n`), null);
+            } catch {
+                this.stop();
+            }
+        });
+    }
+
+    _stopped() {
+        this._cancellable?.cancel();
+        this._proc = null;
+        for (const request of this._queue.splice(0)) {
+            GLib.source_remove(request.timeoutId);
+            request.resolve([]);
+        }
+    }
+
+    stop() {
+        const proc = this._proc;
+        this._stopped();
+        proc?.force_exit();
+    }
+}
+
+let spellCheckerInstance = null;
+
+function spellChecker() {
+    spellCheckerInstance ??= new SpellChecker();
+    return spellCheckerInstance;
 }
 
 // ---- moving the cursor along the spacebar --------------------------------------------------------------------
@@ -1696,7 +1865,7 @@ function attachSpaceCursor(key) {
         queueCursorWork(async () => {
             if (!keyboard || !completionActive(keyboard))
                 return;
-            // Where the cursor is within the word (a reopened word: where it was put back)
+            // Where the cursor is within the word
             const length = [...(Main.inputMethod._preeditStr ?? '')].length;
             const back = Math.max(0, length - (Main.inputMethod._preeditPos ?? length));
             const kept = takePreedit();
@@ -1788,12 +1957,8 @@ function addContraction(keyboard) {
     button._tkpContraction = true;
     button.connect('clicked', () => {
         // As Typing Booster does with its suggestions: the word, then a space
-        const wasReopened = reopened;
-        const after = textAfterCursor();
         takePreedit();
         Main.inputMethod.commit(`${contraction} `);
-        if (wasReopened && /^ /u.test(after))
-            Main.inputMethod.delete_surrounding(0, 1);
         keyboard.resetSuggestions();
         keyboard._updateLevelFromHints(true);
     });
@@ -1830,13 +1995,7 @@ function ensureSwipeStrip(keyboard) {
     strip.add = function (word, callback) {
         const button = new St.Button({label: word, style_class: 'tkp-swipe-suggestion'});
         button._tkpSwipe = swipeStripOwn;
-        button.connect('clicked', () => {
-            if (!button._tkpSwipe && reopened) {
-                reopened = false;
-                pendingSpaceFix = true;
-            }
-            callback();
-        });
+        button.connect('clicked', () => callback());
         this.insert_child_below(button, credit);
         if (!button._tkpSwipe)
             queueContraction(keyboard);
@@ -1910,8 +2069,10 @@ export default class TouchKeyboardPlus extends Extension {
     disable() {
         this._settings.disconnectObject(this);
         Main.inputMethod.disconnectObject(this);
-        cancelReopen();
+        cancelLookup();
         lastSurrounding = null;
+        spellCheckerInstance?.stop();
+        spellCheckerInstance = null;
         if (contractionIdle) {
             GLib.source_remove(contractionIdle);
             contractionIdle = 0;
@@ -2135,8 +2296,24 @@ export default class TouchKeyboardPlus extends Extension {
             return function (text, modifiers) {
                 text = swipeInputHappened(text) + text;
                 const keyboard = Main.keyboard?.keyboardActor;
-                // A space, punctuation or a digit with the cursor inside Typing Booster's word (a reopened word):
-                // it goes in at the cursor, splitting the word; Typing Booster would put it after the whole word
+                // Letters typed inside an existing word, after moving the cursor there: straight into the field
+                // (Typing Booster would start a separate word), then the whole word is looked up
+                if (keyboard && !this._tkpSearch?.active && !modifiers?.size && Main.inputMethod.currentFocus &&
+                    !Main.inputMethod.hasPreedit() && /^[\p{L}\p{M}']+$/u.test(text) &&
+                    (editingWord || (cursorMovedByUser && cursorInWord())) && lookupAllowed(keyboard)) {
+                    editingWord = true;
+                    cursorMovedByUser = false;
+                    clearWordFix();
+                    Main.inputMethod.commit(text);
+                    keyboard._updateLevelFromHints(true);
+                    scheduleLookup();
+                    return Promise.resolve();
+                }
+                editingWord = false;
+                cursorMovedByUser = false;
+                clearWordFix();
+                // A space, punctuation or a digit with the cursor inside Typing Booster's word: it goes in at the
+                // cursor, splitting the word; Typing Booster would put it after the whole word
                 if (keyboard && !this._tkpSearch?.active && !modifiers?.size && completionActive(keyboard) &&
                     Main.inputMethod.hasPreedit() && !/^[\p{L}\p{M}']/u.test(text) && splitPreedit(keyboard, text))
                     return Promise.resolve();
@@ -2144,12 +2321,7 @@ export default class TouchKeyboardPlus extends Extension {
                 // sometimes kept the space when it took the word as unfinished)
                 if (text === ' ' && !this._tkpSearch?.active && !modifiers?.size && keyboard &&
                     completionActive(keyboard)) {
-                    const wasReopened = reopened;
-                    const after = textAfterCursor();
-                    const kept = takePreedit();
-                    Main.inputMethod.commit(`${kept} `);
-                    if (wasReopened && kept && /^ /u.test(after))
-                        Main.inputMethod.delete_surrounding(0, 1);  // a reopened word had its space already
+                    Main.inputMethod.commit(`${takePreedit()} `);
                     keyboard._updateLevelFromHints(true);
                     return Promise.resolve();
                 }
@@ -2162,6 +2334,12 @@ export default class TouchKeyboardPlus extends Extension {
         });
         this._injections.overrideMethod(proto, 'keyvalPress', original => function (keyval) {
             swipeInputHappened();
+            clearWordFix();
+            // Backspace in a word the cursor was moved to: the word is looked up again afterwards
+            if (keyval === Clutter.KEY_BackSpace && (editingWord || cursorMovedByUser) && !Main.inputMethod.hasPreedit()) {
+                editingWord = true;
+                scheduleLookup();
+            }
             if (this._tkpSearch?.active) {
                 if (keyval === Clutter.KEY_Return || keyval === Clutter.KEY_KP_Enter)
                     this._tkpSearch.pickFirst();

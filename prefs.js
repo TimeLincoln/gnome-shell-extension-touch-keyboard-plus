@@ -80,12 +80,11 @@ const DICTIONARY_FILES = [
     '/usr/share/myspell/dicts/en_US.dic',
 ];
 
-// Package names by distribution family: [typing booster, US English dictionary, install command]
+// Package names by distribution family: [typing booster, US English dictionary, spell checker, install command]
 const PACKAGES = [
-    [['arch', 'manjaro', 'endeavouros'], 'ibus-typing-booster', 'hunspell-en_us', 'sudo pacman -S --needed'],
-    [['debian', 'ubuntu', 'linuxmint', 'pop'], 'ibus-typing-booster', 'hunspell-en-us', 'sudo apt install'],
-    [['fedora', 'rhel', 'centos'], 'ibus-typing-booster', 'hunspell-en-US', 'sudo dnf install'],
-    [['opensuse', 'suse'], 'ibus-typing-booster', 'myspell-en_US', 'sudo zypper install'],
+    [['arch', 'manjaro', 'endeavouros'], 'ibus-typing-booster', 'hunspell-en_us', 'enchant', 'sudo pacman -S --needed'],
+    [['debian', 'ubuntu', 'linuxmint', 'pop'], 'ibus-typing-booster', 'hunspell-en-us', 'enchant-2', 'sudo apt install'],
+    [['fedora', 'rhel', 'centos'], 'ibus-typing-booster', 'hunspell-en-US', 'enchant2', 'sudo dnf install'],
 ];
 
 function exists(paths) {
@@ -104,13 +103,13 @@ function distroIds() {
     }
 }
 
-function installCommand(needBooster, needDictionary) {
+function installCommand(needBooster, needDictionary, needChecker) {
     const ids = distroIds();
     const entry = PACKAGES.find(([family]) => family.some(id => ids.includes(id)));
     if (!entry)
         return null;
-    const [, booster, dictionary, command] = entry;
-    const names = [needBooster && booster, needDictionary && dictionary].filter(Boolean);
+    const [, booster, dictionary, checker, command] = entry;
+    const names = [needBooster && booster, needDictionary && dictionary, needChecker && checker].filter(Boolean);
     return names.length ? `${command} ${names.join(' ')}` : null;
 }
 
@@ -126,8 +125,9 @@ function statusRow(title, ok, okText, missingText) {
 function suggestionsGroup() {
     const group = new Adw.PreferencesGroup({
         title: 'Word suggestions',
-        description: 'Suggestions while tapping come from GNOME, with IBus Typing Booster. Both are system ' +
-            'packages, installed separately.',
+        description: 'Suggestions while tapping come from GNOME, with IBus Typing Booster; suggestions for a word ' +
+            'you go back to, from the Enchant spell checker (ranked by your Typing Booster history when the swipe ' +
+            'helper is installed). These are system packages, installed separately.',
     });
     const rows = [];
     const sync = () => {
@@ -135,18 +135,21 @@ function suggestionsGroup() {
             group.remove(row);
         const booster = exists(BOOSTER_FILES);
         const dictionary = exists(DICTIONARY_FILES);
+        const checker = GLib.find_program_in_path('enchant-2') !== null;
         rows.push(statusRow('IBus Typing Booster', booster, 'Installed',
             'Not installed: no suggestions while tapping'));
         rows.push(statusRow('English dictionary', dictionary, 'Installed',
             'Not installed: Typing Booster only suggests words you have typed before'));
-        if (!booster || !dictionary) {
-            const command = installCommand(!booster, !dictionary);
+        rows.push(statusRow('Spell checker (enchant-2)', checker, 'Installed',
+            'Not installed: no suggestions for a word you go back to'));
+        if (!booster || !dictionary || !checker) {
+            const command = installCommand(!booster, !dictionary, !checker);
             const row = new Adw.ActionRow({
                 title: 'To install',
                 subtitle: command
                     ? `${command}\nThen log out and back in.`
-                    : 'Install ibus-typing-booster and a US English Hunspell dictionary with your package ' +
-                      'manager, then log out and back in.',
+                    : 'Install ibus-typing-booster, a US English Hunspell dictionary and the enchant-2 spell ' +
+                      'checker with your package manager, then log out and back in.',
                 subtitle_selectable: true,
             });
             if (command) {

@@ -35,9 +35,13 @@ GNOME's stock keyboard (they still get the long-press delay).
 - **Word suggestions while tapping**: GNOME's own, which appear in the same strip when IBus Typing Booster is
   installed (`ibus-typing-booster`; GNOME switches to it while the keyboard is open). It also needs a spelling
   dictionary (`hunspell-en_us` on Arch and Manjaro), or it only suggests words you have typed before. Both are
-  system packages; the preferences show whether they are installed and the command to install them. Moving the
-  cursor into or to the end of a word (arrow keys, the spacebar, or touching the field) gives that word back to
-  Typing Booster: its suggestions appear, and picking one replaces the word. Swiped words
+  system packages; the preferences show whether they are installed and the command to install them.
+- **Suggestions for a word you go back to**: when the cursor stops in or at the end of a word (arrow keys, the
+  spacebar, or touching the field), or you edit a word in the middle, suggestions for the whole word appear; picking
+  one replaces it in one edit. The field is not touched otherwise (no undo steps, no lost formatting). They come from
+  the Enchant spell checker (`enchant-2`, the same Hunspell dictionary), with contractions first ("dont": don't).
+  With the swipe helper installed, they are ranked by your own Typing Booster history, read-only (words you
+  corrected before, words you use often), and by how common they are. Swiped words
   and spaces go to the field directly, so Typing Booster cannot hold them back.
 - **Slide along the spacebar to move the cursor**, as on Gboard: a character per step, left or right, in text
   fields and terminals alike (it sends arrow key presses). A tap still types a space.
