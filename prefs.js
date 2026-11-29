@@ -91,7 +91,7 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
             15, 60, 1));
         const position = choiceRow(settings, 'keyboard-position', 'Position',
             'Where the keyboard sits when it does not fill the width', [
-                ['center', 'Centre'], ['left', 'Left'], ['right', 'Right'],
+                ['center', 'Center'], ['left', 'Left'], ['right', 'Right'],
             ]);
         general.add(position);
         general.add(spinRow(settings, 'key-spacing', 'Space between keys', 'Pixels', 0, 16, 1));

@@ -1527,7 +1527,7 @@ function syncSwipeCredit(keyboard) {
         return;
     const suggestions = strip.get_children().some(child => child !== credit && child.visible);
     credit.visible = !suggestions && swipeEnabled();
-    // GNOME centres its suggestions; the credit sits at the right
+    // GNOME centers its suggestions; the credit sits at the right
     strip.x_align = credit.visible ? Clutter.ActorAlign.FILL : Clutter.ActorAlign.CENTER;
     strip.x_expand = credit.visible;
 }

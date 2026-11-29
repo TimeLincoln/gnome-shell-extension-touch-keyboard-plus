@@ -65,7 +65,7 @@
       </choices>
       <default>'filled'</default>
       <summary>Key style</summary>
-      <description>filled: GNOME's key backgrounds; outline: only the keys' borders; plain (labels only): no border or background, only the labels (pressed and locked keys show in the accent colour).</description>
+      <description>filled: GNOME's key backgrounds; outline: only the keys' borders; plain (labels only): no border or background, only the labels (pressed and locked keys show in the accent color).</description>
     </key>
     <key name="key-preview-delay" type="i">
       <range min="0" max="500"/>
@@ -111,7 +111,7 @@
       </choices>
       <default>'tablet'</default>
       <summary>When the keyboard shows</summary>
-      <description>touch: GNOME's own behaviour, only after touching the screen. tablet: in tablet mode, whenever a text field gets focus, however it was tapped or reached. always: the same, also in laptop mode. Hiding the keyboard lasts until focus moves to another field.</description>
+      <description>touch: GNOME's own behavior, only after touching the screen. tablet: in tablet mode, whenever a text field gets focus, however it was tapped or reached. always: the same, also in laptop mode. Hiding the keyboard lasts until focus moves to another field.</description>
     </key>
   </schema>
 </schemalist>

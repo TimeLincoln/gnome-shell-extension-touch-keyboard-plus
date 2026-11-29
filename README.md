@@ -19,7 +19,7 @@ GNOME's stock keyboard (they still get the long-press delay).
 - **Number pad** to the right of the letters, in landscape only (default) or also in portrait, with its own key
   width and gap.
 - **Size**: the letter keys fill the width beside the number pad (default), or have a key width as a percentage of
-  GNOME's, placed left, centre or right; height for landscape and portrait; space between keys.
+  GNOME's, placed left, center or right; height for landscape and portrait; space between keys.
 - **Look**: filled keys, borders only, or labels only (no border or background), and an Android-style bubble
   showing the key being pressed.
 - **Emoji search**, as on Gboard. While searching, the letter keys type into
