@@ -17,6 +17,8 @@
 //   Main.keyboard._lastDeviceIsTouchscreen and ._seat (instance fields)
 //                                      when the keyboard is available (the manager's signal handlers are bound
 //                                      to the original _syncEnabled, so it is these it consults that change)
+//   Keyboard._suggestions.add / clear / setVisible (instance) GNOME's suggestion strip, with the FUTO Swipe credit
+// Swipe typing: a Clutter.PanGesture on the letter pages, and the optional touch-keyboard-plus-swipe program.
 // Key, KeyContainer, AspectContainer and KeyboardController are not exported; they are taken from a live keyboard's actors.
 
 import Clutter from 'gi://Clutter';
@@ -892,6 +894,558 @@ function ensureEmojiSearch(keyboard) {
     }
 }
 
+// ---- swipe typing, with the optional helper program --------------------------------------------------------
+//
+// Swipe typing needs touch-keyboard-plus-swipe (github.com/TimeLincoln/touch-keyboard-plus-swipe), a separate program
+// built on FUTO's swipe library: extensions.gnome.org does not accept compiled code. When it is installed, a swipe
+// across the letters is sent to it and the word it returns is typed, with the alternatives in GNOME's suggestion
+// strip. The strip shows "Powered by FUTO Swipe" (required by the model license) while it has no suggestions.
+
+const HELPER_NAME = 'touch-keyboard-plus-swipe';
+const HELPER_IDLE_S = 600;  // the helper quits after 10 minutes without a swipe
+const HELPER_TIMEOUT_MS = 3000;
+const MAX_SWIPE_POINTS = 600;
+const SUGGESTIONS_SHOWN = 3;
+
+function helperPaths() {
+    return [
+        GLib.build_filenamev([GLib.get_user_data_dir(), 'touch-keyboard-plus', HELPER_NAME]),
+        `/usr/local/bin/${HELPER_NAME}`,
+        `/usr/bin/${HELPER_NAME}`,
+    ];
+}
+
+let helperPathCache = {path: null, checked: 0};
+
+/** The helper's path, or null. Checked at most every 5 seconds, so installing or removing it is noticed. */
+function findHelper() {
+    const now = GLib.get_monotonic_time();
+    if (now - helperPathCache.checked > 5 * 1000 * 1000) {
+        helperPathCache = {
+            path: helperPaths().find(path => GLib.file_test(path, GLib.FileTest.IS_EXECUTABLE)) ?? null,
+            checked: now,
+        };
+    }
+    return helperPathCache.path;
+}
+
+function swipeEnabled() {
+    return !!ext?._settings.get_boolean('swipe-typing') && !!findHelper();
+}
+
+/** The helper process: started on demand, one request per line over stdin/stdout (see the helper's README). */
+class SwipeHelper {
+    constructor() {
+        this._proc = null;
+        this._queue = [];  // {line, callback, timeoutId}; the first ones are written and await their answer
+        this._ready = false;
+        this._idleId = 0;
+        this._failures = [];  // times of recent crashes; it is not restarted more than 3 times a minute
+        this._layout = null;
+    }
+
+    get usable() {
+        const now = GLib.get_monotonic_time();
+        this._failures = this._failures.filter(t => now - t < 60 * 1000 * 1000);
+        return this._failures.length < 3;
+    }
+
+    start() {
+        if (this._proc || !this.usable)
+            return;
+        const path = findHelper();
+        if (!path)
+            return;
+        try {
+            this._proc = Gio.Subprocess.new([path],
+                Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+        } catch (e) {
+            console.warn(`Touch Keyboard Plus: cannot start ${path}: ${e.message}`);
+            this._failures.push(GLib.get_monotonic_time());
+            return;
+        }
+        const proc = this._proc;
+        this._ready = false;
+        this._layout = null;
+        this._cancellable = new Gio.Cancellable();
+        this._stdin = proc.get_stdin_pipe();
+        this._stdout = new Gio.DataInputStream({base_stream: proc.get_stdout_pipe(), close_base_stream: true});
+        this._readLine(proc);
+        proc.wait_async(null, () => {
+            if (this._proc !== proc)
+                return;
+            if (!proc.get_successful() && !this._quitting)
+                this._failures.push(GLib.get_monotonic_time());
+            this._stopped();
+        });
+        this._touch();
+    }
+
+    _readLine(proc) {
+        this._stdout.read_line_async(GLib.PRIORITY_DEFAULT, this._cancellable, (stream, result) => {
+            let line;
+            try {
+                [line] = stream.read_line_finish_utf8(result);
+            } catch {
+                return;
+            }
+            if (line === null || this._proc !== proc)
+                return;
+            if (!this._ready) {
+                if (line.startsWith('READY\t')) {
+                    this._ready = true;
+                    for (const request of this._queue)
+                        this._write(request.line);
+                } else if (line.startsWith('ERROR')) {
+                    console.warn(`Touch Keyboard Plus: ${HELPER_NAME}: ${line}`);
+                }
+            } else {
+                const request = this._queue.shift();
+                if (request) {
+                    if (request.timeoutId)
+                        GLib.source_remove(request.timeoutId);
+                    request.callback?.(line);
+                }
+            }
+            this._readLine(proc);
+        });
+    }
+
+    _write(line) {
+        try {
+            this._stdin.write_all(new TextEncoder().encode(`${line}\n`), null);
+        } catch (e) {
+            console.warn(`Touch Keyboard Plus: ${HELPER_NAME}: ${e.message}`);
+            this._proc?.force_exit();
+        }
+    }
+
+    /** Sends a request; `callback` gets the answer line, or null if there is none. */
+    request(line, callback) {
+        this.start();
+        if (!this._proc) {
+            callback?.(null);
+            return;
+        }
+        const request = {line, callback, timeoutId: 0};
+        request.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HELPER_TIMEOUT_MS, () => {
+            request.timeoutId = 0;
+            console.warn(`Touch Keyboard Plus: ${HELPER_NAME} did not answer; restarting it`);
+            this._failures.push(GLib.get_monotonic_time());
+            this._proc?.force_exit();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._queue.push(request);
+        if (this._ready)
+            this._write(line);
+        this._touch();
+    }
+
+    /** Sends the key layout if it changed since the last one. */
+    setLayout(layoutLine) {
+        if (layoutLine === this._layout && this._proc)
+            return;
+        this._layout = layoutLine;
+        this.request(layoutLine, null);
+    }
+
+    _touch() {
+        if (this._idleId)
+            GLib.source_remove(this._idleId);
+        this._idleId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, HELPER_IDLE_S, () => {
+            this._idleId = 0;
+            this.stop();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _stopped() {
+        this._cancellable?.cancel();
+        this._proc = null;
+        this._ready = false;
+        this._quitting = false;
+        for (const request of this._queue.splice(0)) {
+            if (request.timeoutId)
+                GLib.source_remove(request.timeoutId);
+            request.callback?.(null);
+        }
+    }
+
+    stop() {
+        if (this._idleId) {
+            GLib.source_remove(this._idleId);
+            this._idleId = 0;
+        }
+        const proc = this._proc;
+        if (!proc)
+            return;
+        this._quitting = true;
+        if (this._ready)
+            this._write('QUIT');
+        else
+            proc.force_exit();
+        this._stopped();
+        // In case it does not quit by itself
+        GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 2, () => {
+            if (!proc.get_if_exited() && !proc.get_if_signaled())
+                proc.force_exit();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+}
+
+let swipeHelper = null;
+let swipeInternal = false;  // set while the swipe code types, so that it is not taken for other input
+let swipeTrail = null;
+
+function helper() {
+    swipeHelper ??= new SwipeHelper();
+    return swipeHelper;
+}
+
+/** The letter keys (a-z) of a level, with their boxes on the stage. */
+function letterKeys(level) {
+    const keys = [];
+    for (const child of level.get_children()) {
+        if (!child._tkpLetter || !child.keyButton?.mapped)
+            continue;
+        const [x, y] = child.keyButton.get_transformed_position();
+        const [width, height] = child.keyButton.get_transformed_size();
+        keys.push({key: child, letter: child._tkpLetter, x, y, width, height});
+    }
+    return keys;
+}
+
+function letterArea(keys) {
+    const x1 = Math.min(...keys.map(k => k.x)), y1 = Math.min(...keys.map(k => k.y));
+    const x2 = Math.max(...keys.map(k => k.x + k.width)), y2 = Math.max(...keys.map(k => k.y + k.height));
+    return {x: x1, y: y1, width: Math.max(1, x2 - x1), height: Math.max(1, y2 - y1)};
+}
+
+/** The text before the cursor (when the field tells it): the previous words, and whether a space is needed. */
+function swipeContext(keyboard) {
+    const state = keyboard._tkpSwipe;
+    let before = null;
+    try {
+        const [text, cursor] = Main.inputMethod.getSurroundingText();
+        if (text !== null && cursor !== null)
+            before = GLib.utf8_substring(text, 0, cursor);
+    } catch {}
+    const words = (before ?? state.typed ?? '').slice(-120).match(/[\p{L}']+/gu)?.slice(-3)
+        .map(w => w.toLowerCase()) ?? [];
+    let space;
+    if (state.last)
+        space = true;  // after a swiped word, as on Android (the field may not have reported it yet)
+    else if (before !== null)
+        space = before.length > 0 && !/[\s([{"'“‘/-]$/u.test(before);
+    else
+        space = false;
+    return {words, space};
+}
+
+/** As the level was when the swipe started: capitals with Caps Lock, a capital first letter with Shift. */
+function shapeWord(word, shape) {
+    if (shape === 'upper')
+        return word.toUpperCase();
+    if (shape === 'capital')
+        return word.charAt(0).toUpperCase() + word.slice(1);
+    return word === 'i' || word.startsWith("i'") ? `I${word.slice(1)}` : word;
+}
+
+function typeText(keyboard, text) {
+    swipeInternal = true;
+    try {
+        keyboard._keyboardController.commit(text, keyboard._modifiers).then(() => {
+            keyboard._disableAllModifiers?.();
+            keyboard._updateLevelFromHints(true);
+        }).catch(console.error);
+    } finally {
+        swipeInternal = false;
+    }
+}
+
+/** Deletes `n` characters before the cursor, then calls `then` (in order with the text typed after it). */
+function deleteBefore(keyboard, n, then) {
+    const controller = keyboard._keyboardController;
+    swipeInternal = true;
+    try {
+        if (Main.inputMethod.currentFocus && controller._purpose !== Clutter.InputContentPurpose.TERMINAL &&
+            !Main.inputMethod.hasPreedit()) {
+            // Through the input method, like the text typed after it, so the two stay in order
+            Main.inputMethod.delete_surrounding(-n, n);
+            then();
+            return;
+        }
+        for (let i = 0; i < n; i++) {
+            controller.keyvalPress(Clutter.KEY_BackSpace);
+            controller.keyvalRelease(Clutter.KEY_BackSpace);
+        }
+    } finally {
+        swipeInternal = false;
+    }
+    // Key presses and typed text take different routes: let the key presses arrive first
+    addPendingIdle(then);
+}
+
+/** The swipe's alternatives in GNOME's suggestion strip: tapping one replaces the swiped word. */
+function showSwipeSuggestions(keyboard) {
+    const last = keyboard._tkpSwipe.last;
+    keyboard.resetSuggestions();
+    if (!last)
+        return;
+    // As on Gboard: the typed word in the middle, the next best on either side
+    const others = last.words.filter(w => w !== last.word);
+    const shown = [others[0], last.word, others[1]].filter(Boolean).slice(0, SUGGESTIONS_SHOWN);
+    for (const word of shown) {
+        keyboard.addSuggestion(word, () => {
+            const current = keyboard._tkpSwipe.last;
+            if (!current || word === current.word)
+                return;
+            deleteBefore(keyboard, GLib.utf8_strlen(current.word, -1), () => {
+                typeText(keyboard, word);
+                current.word = word;
+                keyboard._tkpSwipe.typed = (keyboard._tkpSwipe.typed ?? '') + word;
+                showSwipeSuggestions(keyboard);
+            });
+        });
+    }
+    markSwipeSuggestion(keyboard, last.word);
+}
+
+function markSwipeSuggestion(keyboard, word) {
+    for (const button of keyboard._suggestions?.get_children() ?? []) {
+        if (button instanceof St.Button)
+            button[button.label === word ? 'add_style_class_name' : 'remove_style_class_name']('tkp-swipe-typed');
+    }
+}
+
+/** Any other input ends the swipe's suggestions (and its automatic space). */
+function swipeInputHappened() {
+    if (swipeInternal)
+        return;
+    const keyboard = Main.keyboard?.keyboardActor;
+    const state = keyboard?._tkpSwipe;
+    if (!state?.last)
+        return;
+    state.last = null;
+    state.typed = '';
+    keyboard.resetSuggestions();
+}
+
+function finishSwipe(keyboard, level, swipe) {
+    const keys = letterKeys(level);
+    if (keys.length < 20 || swipe.points.length < 2)
+        return;
+    const area = letterArea(keys);
+    const nx = x => (x - area.x) / area.width;
+    const ny = y => (y - area.y) / area.height;
+    helper().setLayout(`LAYOUT\t${keys.map(k =>
+        `${k.letter} ${nx(k.x + k.width / 2).toFixed(4)} ${ny(k.y + k.height / 2).toFixed(4)}`).join('\t')}`);
+
+    // At most MAX_SWIPE_POINTS points, evenly picked
+    const step = Math.max(1, swipe.points.length / MAX_SWIPE_POINTS);
+    const points = [];
+    for (let i = 0; i < swipe.points.length; i += step)
+        points.push(swipe.points[Math.floor(i)]);
+    if (points.at(-1) !== swipe.points.at(-1))
+        points.push(swipe.points.at(-1));
+    const pointText = points.map(([x, y, t]) => `${nx(x).toFixed(4)},${ny(y).toFixed(4)},${Math.round(t)}`)
+        .join(' ');
+
+    const context = swipeContext(keyboard);
+    helper().request(`SWIPE\t${context.words.join(' ')}\t${pointText}`, line => {
+        if (!line?.startsWith('WORDS\t') || !keyboard._keyboardController)
+            return;
+        const words = [...new Set(line.split('\t').slice(1).filter(Boolean).map(w => shapeWord(w, swipe.shape)))];
+        if (words.length === 0)
+            return;
+        const state = keyboard._tkpSwipe;
+        const text = (context.space ? ' ' : '') + words[0];
+        typeText(keyboard, text);
+        state.typed = `${(state.typed ?? '').slice(-200)}${text}`;
+        state.last = {word: words[0], words};
+        showSwipeSuggestions(keyboard);
+    });
+}
+
+/** The line the finger draws while swiping. */
+class SwipeTrail {
+    constructor() {
+        this._area = new St.DrawingArea({style_class: 'tkp-swipe-trail', reactive: false});
+        this._points = [];
+        this._area.connect('repaint', () => this._repaint());
+        addOverlay(this._area);
+        this._area.hide();
+    }
+
+    begin(level) {
+        const [x, y] = level.get_transformed_position();
+        const [width, height] = level.get_transformed_size();
+        this._origin = [x, y];
+        this._points = [];
+        this._area.remove_transition('opacity');
+        this._area.opacity = 255;
+        this._area.set_position(x, y);
+        this._area.set_size(width, height);
+        Main.layoutManager.uiGroup.set_child_above_sibling(this._area, null);
+        this._area.show();
+    }
+
+    add(x, y) {
+        this._points.push([x - this._origin[0], y - this._origin[1]]);
+        this._area.queue_repaint();
+    }
+
+    end() {
+        this._area.ease({
+            opacity: 0,
+            duration: 200,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            onComplete: () => this._area.hide(),
+        });
+    }
+
+    _repaint() {
+        const cr = this._area.get_context();
+        const points = this._points;
+        if (points.length > 1) {
+            const color = this._area.get_theme_node().get_foreground_color();
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            cr.setSourceRGBA(color.red / 255, color.green / 255, color.blue / 255, 0.85);
+            cr.setLineWidth(6 * scale);
+            cr.setLineCap(1);  // round
+            cr.setLineJoin(1);
+            cr.moveTo(...points[0]);
+            for (const point of points.slice(1))
+                cr.lineTo(...point);
+            cr.stroke();
+        }
+        cr.$dispose();
+    }
+
+    destroy() {
+        this._area.destroy();
+    }
+}
+
+/** Swiping across the letters of a level (the lowercase and capitals pages). */
+function attachSwipe(keyboard, level) {
+    const pan = new Clutter.PanGesture({max_n_points: 1});
+    let swipe = null;
+    pan.connect('should-handle-sequence', (gesture, event) => {
+        swipe = null;
+        if (!swipeEnabled() || keyboard._tkpSearch?.active || picker)
+            return false;
+        const [x, y] = event.get_coords();
+        const start = letterKeys(level).find(k => x >= k.x && x < k.x + k.width && y >= k.y && y < k.y + k.height);
+        if (!start)
+            return false;
+        helper().start();  // usually running already; if not, it loads while the finger moves
+        gesture.set_begin_threshold(Math.max(10, Math.round(start.width * 0.4)));
+        const shape = keyboard._latched ? 'upper' : level === keyboard._layers?.shift ? 'capital' : 'lower';
+        swipe = {start: GLib.get_monotonic_time(), points: [], shape};
+        return true;
+    });
+    const add = point => {
+        swipe.points.push([point.x, point.y, (GLib.get_monotonic_time() - swipe.start) / 1000]);
+        swipeTrail?.add(point.x, point.y);
+    };
+    pan.connect('recognize', gesture => {
+        if (!swipe)
+            return;
+        hidePreview();
+        swipeTrail ??= new SwipeTrail();
+        swipeTrail.begin(level);
+        const begin = gesture.get_begin_centroid_abs();
+        swipe.points.push([begin.x, begin.y, 0]);
+        swipeTrail.add(begin.x, begin.y);
+        add(gesture.get_centroid_abs());
+    });
+    pan.connect('pan-update', gesture => {
+        if (swipe && swipe.points.length < MAX_SWIPE_POINTS * 4)
+            add(gesture.get_centroid_abs());
+    });
+    pan.connect('end', () => {
+        swipeTrail?.end();
+        if (swipe)
+            finishSwipe(keyboard, level, swipe);
+        swipe = null;
+    });
+    pan.connect('cancel', () => {
+        swipeTrail?.end();
+        swipe = null;
+    });
+    level.reactive = true;  // gestures only get touches on reactive actors
+    level.add_action(pan);
+}
+
+/**
+ * GNOME's suggestion strip, with "Powered by FUTO Swipe" at its right while it is empty and the helper is installed
+ * (the model license asks for the notice; it also shows that swipe typing is available).
+ */
+function ensureSwipeStrip(keyboard) {
+    const strip = keyboard._suggestions;
+    if (!strip || strip._tkpCredit)
+        return;
+    const credit = new St.Label({
+        text: 'Powered by FUTO Swipe', style_class: 'tkp-swipe-credit',
+        x_expand: true, x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.START,
+    });
+    strip._tkpCredit = credit;
+    strip.add_child(credit);
+    const isSuggestion = child => child !== credit;
+    strip.add = function (word, callback) {
+        const button = new St.Button({label: word, style_class: 'tkp-swipe-suggestion'});
+        button.connect('clicked', () => callback());
+        this.insert_child_below(button, credit);
+        syncSwipeCredit(keyboard);
+    };
+    strip.clear = function () {
+        for (const child of this.get_children().filter(isSuggestion))
+            child.destroy();
+        syncSwipeCredit(keyboard);
+    };
+    strip.setVisible = function (visible) {
+        for (const child of this.get_children().filter(isSuggestion))
+            child.visible = visible;
+        syncSwipeCredit(keyboard);
+    };
+    syncSwipeCredit(keyboard);
+}
+
+function syncSwipeCredit(keyboard) {
+    const strip = keyboard._suggestions;
+    const credit = strip?._tkpCredit;
+    if (!credit)
+        return;
+    const suggestions = strip.get_children().some(child => child !== credit && child.visible);
+    credit.visible = !suggestions && swipeEnabled();
+    // GNOME centres its suggestions; the credit sits at the right
+    strip.x_align = credit.visible ? Clutter.ActorAlign.FILL : Clutter.ActorAlign.CENTER;
+    strip.x_expand = credit.visible;
+}
+
+function removeSwipeStrip(keyboard) {
+    const strip = keyboard?._suggestions;
+    if (!strip?._tkpCredit)
+        return;
+    strip._tkpCredit.destroy();
+    delete strip._tkpCredit;
+    delete strip.add;
+    delete strip.clear;
+    delete strip.setVisible;
+    strip.x_align = Clutter.ActorAlign.CENTER;
+    strip.x_expand = false;
+}
+
+function stopSwipe() {
+    swipeHelper?.stop();
+    swipeHelper = null;
+    swipeTrail?.destroy();
+    swipeTrail = null;
+    helperPathCache = {path: null, checked: 0};
+}
+
 export default class TouchKeyboardPlus extends Extension {
     enable() {
         ext = this;
@@ -922,6 +1476,10 @@ export default class TouchKeyboardPlus extends Extension {
         Main.keyboard?.keyboardActor?._aspectContainer?.set_style(null);
         closePicker();
         destroyPreview();
+        stopSwipe();
+        removeSwipeStrip(Main.keyboard?.keyboardActor);
+        if (Main.keyboard?.keyboardActor)
+            delete Main.keyboard.keyboardActor._tkpSwipe;
         const keyboardActor = Main.keyboard?.keyboardActor;
         if (keyboardActor?._tkpSearch) {
             keyboardActor._tkpSearch.destroy();
@@ -949,6 +1507,13 @@ export default class TouchKeyboardPlus extends Extension {
         if (key === 'show-mode') {
             this._applyShowMode();
             this._syncFocusWatch();
+        } else if (key === 'swipe-typing') {
+            helperPathCache = {path: null, checked: 0};
+            if (!swipeEnabled())
+                swipeHelper?.stop();
+            const keyboard = Main.keyboard?.keyboardActor;
+            if (keyboard)
+                syncSwipeCredit(keyboard);
         } else if (key === 'key-preview' || key === 'key-preview-delay') {
             hidePreview();
         } else if (key === 'key-style') {
@@ -994,6 +1559,7 @@ export default class TouchKeyboardPlus extends Extension {
             }
             self._buildLayout(this, groupName, purpose, original);
             ensureEmojiSearch(this);
+            ensureSwipeStrip(this);
         });
 
         // The emoji key (or anything else) switching panels while searching ends the search
@@ -1117,6 +1683,7 @@ export default class TouchKeyboardPlus extends Extension {
         this._injections.overrideMethod(proto, 'commit', original => {
             realCommit = original;
             return function (text, modifiers) {
+                swipeInputHappened();
                 if (this._tkpSearch?.active) {
                     this._tkpSearch.type(text);
                     return Promise.resolve();
@@ -1125,6 +1692,7 @@ export default class TouchKeyboardPlus extends Extension {
             };
         });
         this._injections.overrideMethod(proto, 'keyvalPress', original => function (keyval) {
+            swipeInputHappened();
             if (this._tkpSearch?.active) {
                 if (keyval === Clutter.KEY_Return || keyval === Clutter.KEY_KP_Enter)
                     this._tkpSearch.pickFirst();
@@ -1216,7 +1784,12 @@ export default class TouchKeyboardPlus extends Extension {
             layers[level.level] = levelLayout;
             layout.add_child(levelLayout);
             levelLayout.hide();
+            if (level.level === 'default' || level.level === 'shift')
+                attachSwipe(keyboard, levelLayout);
         }
+        keyboard._tkpSwipe ??= {last: null, typed: ''};
+        if (swipeEnabled())
+            helper().start();  // ready before the first swipe
         keyboard._aspectContainer.add_child(layout);
         keyboard._currentLayout?.destroy();
         keyboard._currentLayout = layout;
@@ -1231,6 +1804,8 @@ export default class TouchKeyboardPlus extends Extension {
             } finally {
                 pendingTag = null;
             }
+            if (/^[a-z]$/i.test(params?.commitString ?? '') && !this._tkp?.numpad)
+                this._tkpLetter = params.commitString.toLowerCase();  // swipe typing's keys
             if (this._tkp?.numpad)
                 this.keyButton.add_style_class_name('tkp-numpad-key');
             if (this._tkp?.className)

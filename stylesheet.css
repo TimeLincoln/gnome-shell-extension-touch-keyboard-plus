@@ -244,3 +244,37 @@
   background-color: st-transparentize(-st-accent-color, 0.75);
   border-bottom: 3px solid -st-accent-color;
 }
+
+/* Swipe typing: the finger's trail, the suggestions, and the FUTO Swipe credit */
+.tkp-swipe-trail {
+  color: -st-accent-color;
+}
+
+/* The same height with or without suggestions, so the keys do not move */
+#keyboard .word-suggestions {
+  min-height: 2.6em;
+  max-height: 2.6em;
+  padding: 4px 12px;
+}
+
+.word-suggestions .tkp-swipe-suggestion {
+  font-size: 1.3em;
+  font-weight: normal;
+  padding: 2px 18px;
+  border-radius: 8px;
+  color: #ffffff;
+}
+
+.word-suggestions .tkp-swipe-suggestion:hover,
+.word-suggestions .tkp-swipe-suggestion:active {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.word-suggestions .tkp-swipe-suggestion.tkp-swipe-typed {
+  font-weight: bold;
+}
+
+.tkp-swipe-credit {
+  font-size: 0.8em;
+  color: rgba(255, 255, 255, 0.5);
+}

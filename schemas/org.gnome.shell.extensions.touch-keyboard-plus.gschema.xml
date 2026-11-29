@@ -73,6 +73,11 @@
       <summary>Pressed key stays shown (ms)</summary>
       <description>How long the pressed-key bubble stays after the key is released, as on Android. The next key replaces it at once.</description>
     </key>
+    <key name="swipe-typing" type="b">
+      <default>true</default>
+      <summary>Swipe typing</summary>
+      <description>Slide across the letters to type a word. Needs the touch-keyboard-plus-swipe helper program.</description>
+    </key>
     <key name="recent-emoji" type="as">
       <default>[]</default>
       <summary>Recently used emoji</summary>

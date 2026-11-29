@@ -28,6 +28,12 @@ GNOME's stock keyboard (they still get the long-press delay).
 - **Gboard's emoji panel**: a top bar with back (to the letters), the search bar, a tab per category and hide;
   larger emoji; the recently used emoji (32, kept across restarts) as the first tab (🕘); the current tab
   highlighted (GNOME 51 never highlights it: its signal declares the category label as an integer).
+- **Swipe typing** (optional, powered by FUTO Swipe): slide across the letters of a word and lift to type it,
+  with the alternatives in GNOME's suggestion strip above the keys; tapping one replaces the word. Needs the
+  separate [touch-keyboard-plus-swipe](https://github.com/TimeLincoln/touch-keyboard-plus-swipe) helper (one
+  file, see below). While it is installed, the strip shows "Powered by FUTO Swipe" when it has no suggestions.
+- **Word suggestions while tapping**: GNOME's own, which appear in the same strip when IBus Typing Booster is
+  installed (`ibus-typing-booster`; GNOME switches to it while the keyboard is open).
 - **Arrow keys repeat when held**, like hardware keys: pressed on touch, released on lift, so apps repeat them at
   your keyboard repeat settings.
 - **Backspace works in terminals.** It sends a real Backspace key press (held, it repeats). GNOME's asks the field
@@ -73,6 +79,20 @@ gnome-extensions prefs touch-keyboard-plus@timelincoln.github.io
 
 To update: `git pull`, pack and install again as above, then log out and back in.
 
+## Swipe typing
+
+extensions.gnome.org does not accept extensions with compiled code, and the swipe decoder is C++, so it is a
+separate download: get `touch-keyboard-plus-swipe-x86_64` from the
+[helper's releases](https://github.com/TimeLincoln/touch-keyboard-plus-swipe/releases) and run
+
+```bash
+install -Dm755 touch-keyboard-plus-swipe-x86_64 ~/.local/share/touch-keyboard-plus/touch-keyboard-plus-swipe
+```
+
+The extension notices it within seconds (no log out needed): "Powered by FUTO Swipe" appears above the keys, and
+**Swipe typing** can be switched off in the preferences. The extension starts the helper when the keyboard opens
+and it quits after 10 minutes without a swipe. It also looks in `/usr/local/bin` and `/usr/bin`.
+
 ## How it works
 
 It patches GNOME Shell's own keyboard (`js/ui/keyboard.js`); `extension.js` lists every hook at the top. In short:
@@ -91,6 +111,11 @@ It patches GNOME Shell's own keyboard (`js/ui/keyboard.js`); `extension.js` list
   and a watch on the input method's focused field (set on every focus in and out, IBus or not) opens it when a
   field gains focus. It sees the fields GNOME's own keyboard sees: apps that do not use Wayland's text input
   (X11 apps, some Electron apps) are not covered.
+
+- Swipe typing: a `Clutter.PanGesture` on the letter pages takes over from the key's tap and long press once the
+  finger moves 40% of a key away; the path, normalised to the letter area, goes to the helper over its
+  stdin/stdout. The word goes through the keyboard's normal commit path, and the suggestion strip's `add`, `clear`
+  and `setVisible` are replaced on the instance to place the FUTO Swipe credit.
 
 The private classes (`Key`, `KeyContainer`, `AspectContainer`) are taken from a live keyboard. Disabling the
 extension restores all of it. It relies on GNOME Shell internals, so each GNOME release needs checking:

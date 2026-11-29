@@ -2,6 +2,7 @@
 // Copyright 2026 TimeLincoln
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
 
@@ -34,6 +35,41 @@ function choiceRow(settings, key, title, subtitle, choices) {
     settings.connect(`changed::${key}`, sync);
     row.connect('notify::selected', () => settings.set_string(key, choices[row.selected][0]));
     return row;
+}
+
+const HELPER_URL = 'https://github.com/TimeLincoln/touch-keyboard-plus-swipe';
+
+function findHelper() {
+    const name = 'touch-keyboard-plus-swipe';
+    return [
+        GLib.build_filenamev([GLib.get_user_data_dir(), 'touch-keyboard-plus', name]),
+        `/usr/local/bin/${name}`,
+        `/usr/bin/${name}`,
+    ].find(path => GLib.file_test(path, GLib.FileTest.IS_EXECUTABLE)) ?? null;
+}
+
+function swipeGroup(settings) {
+    const group = new Adw.PreferencesGroup({title: 'Swipe typing'});
+    const row = switchRow(settings, 'swipe-typing', 'Swipe typing',
+        'Slide across the letters of a word and lift to type it');
+    group.add(row);
+    const status = new Adw.ActionRow({title: 'Helper program'});
+    const link = new Gtk.LinkButton({uri: HELPER_URL, label: 'Get it', valign: Gtk.Align.CENTER});
+    status.add_suffix(link);
+    group.add(status);
+    const sync = () => {
+        const path = findHelper();
+        row.sensitive = !!path;
+        status.subtitle = path
+            ? `Installed: ${path}\nPowered by FUTO Swipe`
+            : 'Not installed. Swipe typing needs touch-keyboard-plus-swipe, a separate download: put it in ' +
+              '~/.local/share/touch-keyboard-plus/';
+        link.visible = !path;
+    };
+    sync();
+    // Noticed when the window is shown again, after installing it
+    group.connect('map', sync);
+    return group;
 }
 
 export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
@@ -88,6 +124,8 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
             'Milliseconds before a held key types its symbol, shows accents, locks shift or repeats delete',
             50, 1500, 25));
         page.add(main);
+
+        page.add(swipeGroup(settings));
 
         const numpad = new Adw.PreferencesGroup({title: 'Number pad'});
         const enabled = switchRow(settings, 'numpad-enabled', 'Number pad', 'To the right of the letters');
