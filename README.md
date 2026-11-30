@@ -1,6 +1,6 @@
 # Touch Keyboard Plus
 
-![Touch Keyboard Plus: Gboard's tablet layout with the extra keys (Esc, Ctrl, Super, Alt) and the number pad, and the long-press symbol picker open on e](screenshot.png)
+![Touch Keyboard Plus: Gboard's tablet layout with the extra keys (Esc, Ctrl, Super, Alt) and the number pad with its Num Lock switch, and the long-press symbol picker open on e](screenshot.png)
 
 A GNOME Shell 51 extension that improves the built-in on-screen keyboard instead of replacing it, so language
 switching, the emoji picker, word suggestions and the shell's own text fields keep working.
@@ -66,6 +66,10 @@ GNOME's stock keyboard (they still get the long-press delay).
   GNOME (only after touching the screen).
 
 ## Screenshots
+
+The number pad with Num Lock off: navigation keys, and Fn held open with F5 selected.
+
+![The number pad with Num Lock off: Home, Ins, PgUp, End, Del, PgDn, PrtSc, the arrows and Fn, with the F1–F12 picker open and F5 selected](screenshot-numlock-off.png)
 
 The emoji panel, in Gboard's layout: back, the search bar, a tab per category with the recently used emoji first.
 
