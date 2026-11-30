@@ -1051,7 +1051,7 @@ class EmojiSearch {
             style_class: 'tkp-emoji-search-bar', can_focus: false,
             child: searchBarContent(),
         });
-        this._bar.connect('clicked', () => this.enter());
+        this._barClickedId = this._bar.connect('clicked', () => this.enter());
         this._tabs = new St.BoxLayout({style_class: 'tkp-emoji-tabs', x_expand: true});
         const hide = new St.Button({
             style_class: 'tkp-emoji-topbar-button', can_focus: false,
@@ -1343,8 +1343,11 @@ class EmojiSearch {
             if (ratio)
                 selection.setRatio(...ratio);  // the bottom row back
         }
-        this._topBar.destroy();
-        this._strip.destroy();
+        this._bar.disconnect(this._barClickedId);
+        this._topBar.destroy();  // with the back button, the search bar, the tabs and hide
+        this._strip.destroy();  // with the field, the results and their scroll view
+        this._topBar = this._bar = this._tabs = null;
+        this._strip = this._field = this._results = this._scroll = null;
     }
 }
 
@@ -1390,12 +1393,12 @@ function helperPaths() {
     ];
 }
 
-let helperPathCache = {path: null, checked: 0};
+let helperPathCache = null;  // {path, checked}: the helper's path, looked up at most every 5 seconds
 
 /** The helper's path, or null. Checked at most every 5 seconds, so installing or removing it is noticed. */
 function findHelper() {
     const now = GLib.get_monotonic_time();
-    if (now - helperPathCache.checked > 5 * 1000 * 1000) {
+    if (!helperPathCache || now - helperPathCache.checked > 5 * 1000 * 1000) {
         helperPathCache = {
             path: helperPaths().find(path => GLib.file_test(path, GLib.FileTest.IS_EXECUTABLE)) ?? null,
             checked: now,
@@ -1472,7 +1475,7 @@ class SwipeHelper {
                     for (const request of this._queue)
                         this._write(request.line);
                 } else if (line.startsWith('ERROR')) {
-                    console.warn(`Touch Keyboard Plus: ${HELPER_NAME}: ${line}`);
+                    console.debug(`Touch Keyboard Plus: ${HELPER_NAME}: ${line}`);
                 }
             } else {
                 const request = this._queue.shift();
@@ -1505,7 +1508,7 @@ class SwipeHelper {
         const request = {line, callback, timeoutId: 0};
         request.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HELPER_TIMEOUT_MS, () => {
             request.timeoutId = 0;
-            console.warn(`Touch Keyboard Plus: ${HELPER_NAME} did not answer; restarting it`);
+            console.debug(`Touch Keyboard Plus: ${HELPER_NAME} did not answer; restarting it`);
             this._failures.push(GLib.get_monotonic_time());
             this._proc?.force_exit();
             return GLib.SOURCE_REMOVE;
@@ -1803,7 +1806,7 @@ class SwipeTrail {
     constructor() {
         this._area = new St.DrawingArea({style_class: 'tkp-swipe-trail', reactive: false});
         this._points = [];
-        this._area.connect('repaint', () => this._repaint());
+        this._repaintId = this._area.connect('repaint', () => this._repaint());
         addOverlay(this._area);
         this._area.hide();
     }
@@ -1854,7 +1857,9 @@ class SwipeTrail {
     }
 
     destroy() {
+        this._area.disconnect(this._repaintId);
         this._area.destroy();
+        this._area = null;
     }
 }
 
@@ -2558,7 +2563,7 @@ function stopSwipe() {
     swipeHelper = null;
     swipeTrail?.destroy();
     swipeTrail = null;
-    helperPathCache = {path: null, checked: 0};
+    helperPathCache = null;
 }
 
 export default class TouchKeyboardPlus extends Extension {
@@ -2636,7 +2641,7 @@ export default class TouchKeyboardPlus extends Extension {
             this._applyShowMode();
             this._syncFocusWatch();
         } else if (key === 'swipe-typing') {
-            helperPathCache = {path: null, checked: 0};
+            helperPathCache = null;
             if (!swipeEnabled())
                 swipeHelper?.stop();
             const keyboard = Main.keyboard?.keyboardActor;
@@ -2804,7 +2809,7 @@ export default class TouchKeyboardPlus extends Extension {
         const page = keyboard._currentLayout?.get_first_child();
         const key = page?.get_children().find(child => child.keyButton);
         if (!page || !key) {
-            console.warn('Touch Keyboard Plus: the stock keyboard has no keys to learn from; leaving it unchanged');
+            console.debug('Touch Keyboard Plus: the stock keyboard has no keys to learn from; leaving it unchanged');
             return;
         }
         this._containerClass = page.constructor;
@@ -3173,7 +3178,7 @@ export default class TouchKeyboardPlus extends Extension {
                 else if (commitString)
                     this.emit('commit', commitString);
                 else if (!this._hasAction)
-                    console.error('Need keyval, commitString or an action');
+                    console.debug('Touch Keyboard Plus: a key with no keyval, commitString or action');
 
                 this.emit('released');
                 this._hideSubkeys();
