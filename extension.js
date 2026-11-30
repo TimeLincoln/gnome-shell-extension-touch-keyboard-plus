@@ -442,6 +442,8 @@ function stripMiddle(page) {
     return strip.y + strip.height / 2 - top;
 }
 
+const BOTTOM_MARGIN = 12;  // logical pixels below the keys (scaled with the display)
+
 let ext = null;  // the enabled extension, read by the patched methods
 let pendingTag = null;  // the tag of the Key being constructed (Key._init calls _makeKey for its own button)
 let preview = null;  // the pressed-key bubble, shared by all keys
@@ -824,9 +826,11 @@ function tabletLevel(level, multipleSources) {
 }
 
 /**
- * Gboard's tablet symbol pages (?123, and =\\< for more) and its number page (1234), from GNOME's US symbol levels:
+ * Gboard's tablet symbol pages (?123, and =\< for more) and its number page (1234), from GNOME's US symbol levels:
  * the same key widths as the letters (12.5 keys), a key to the other symbol page where the letters have Caps Lock,
- * and ABC on both sides of the bottom row. Each symbol keeps GNOME's long-press alternatives where it has them.
+ * ABC on both sides of the bottom row and hide at its end. The number page also has the number pad's navigation keys
+ * (as with Num Lock off), whether or not the number pad is shown. Each symbol keeps GNOME's long-press alternatives
+ * where it has them.
  */
 function gboardSymbolLevels(model) {
     const opt = model.levels.find(level => level.level === 'opt');
@@ -838,7 +842,8 @@ function gboardSymbolLevels(model) {
     const remove = find(k => k.action === 'delete');
     const enter = find(k => k.keyval === '0xff0d');
     const space = find(k => isCharacter(k) && k.strings[0] === ' ');
-    if (!remove || !enter || !space)
+    const hide = find(k => k.action === 'hide');
+    if (!remove || !enter || !space || !hide)
         return;
     const alternatives = new Map();
     for (const k of stock.filter(isCharacter))
@@ -862,28 +867,31 @@ function gboardSymbolLevels(model) {
     const bottom = (middle, toggle) => [
         toLevel('ABC', 'default', 1.5), toggle, ...middle,
         arrow('0xff51', 'go-previous-symbolic'), arrow('0xff53', 'go-next-symbolic'), toLevel('ABC', 'default', 1),
+        copy(hide, 1),
     ];
     const tab = () => ({keyval: '0xff09', label: '\u21e5', width: 1.25, leftOffset: 0});
     const symbols = (top, middle, third, toggle, other) => [
         [tab(), ...[...top].map(c => character(c)), copy(remove, 1.25)],
         [otherPage(other), ...[...middle].map(c => character(c)), enterKey(2)],
         [toggle, ...[...third].map(c => character(c))],
-        bottom([copy(space, 6.5)], toLevel('1234', 'numbers', 1.5)),
+        bottom([copy(space, 5.5)], toLevel('1234', 'numbers', 1.5)),
     ];
     opt.rows = symbols('1234567890', '@#$_&-+()', '*"\':;!?,./', toLevel('=\\<', 'opt+shift', 2), 'opt+shift');
     more.rows = symbols('~`|•√π÷×§Δ', '£¢€¥^°={}', '%©®™✓[]<>\\', toLevel('?123', 'opt', 2), 'opt');
-    // The number page: digits as on a phone (1 2 3 at the top), three times as wide, with symbols around them
-    const digit = 13 / 6;  // three digits take what the other keys leave of 12.5
-    const row = (left, digits, right, last) =>
-        [...[...left].map(c => character(c)), ...[...digits].map(c => character(c, digit)),
-            ...[...right].map(c => character(c)), last];
-    const spaceKey = {...copy(space, 1), label: '\u2423'};
-    tag(spaceKey, {className: 'default-key'});  // shaded like the other action keys, as on Gboard
+    // The number page: Gboard's symbols, the number pad's Num Lock off keys (in its arrangement), then the digits
+    // as on a phone (1 2 3 at the top), all one key wide
+    const nav = NUMPAD_OFF.map(keys => keys.map(key => {
+        const k = {...key, width: 1, leftOffset: 0};
+        tag(k, {holdRepeat: !!k.keyval && k.keyval !== '0xff61', functionKeys: k.action === 'functionKeys'});
+        return k;
+    }));
+    const chars = text => [...text].map(c => character(c));
     model.levels.push({level: 'numbers', mode: 'locked', rows: [
-        row('():', '123', '+-', copy(remove, 1)),
-        row('!?;', '456', '*/', enterKey(1)),
-        row('#$%', '789', '=&', spaceKey),
-        bottom([character(',', digit), character('0', digit), character('.', digit)], toLevel('!?#', 'opt', 1.5)),
+        [...chars('():'), ...nav[0], ...chars('123+-'), copy(remove, 1.5)],
+        [...chars('!?;'), ...nav[1], ...chars('456*/'), enterKey(1.5)],
+        [...chars('#$%'), ...nav[2], ...chars('789=&'), {...tab(), width: 1.5}],
+        [toLevel('ABC', 'default', 1.5), toLevel('!?#', 'opt', 1.5), ...nav[3], ...chars(',0.'),
+            copy(space, 2.5), copy(hide, 1)],
     ]});
 }
 
@@ -1073,7 +1081,10 @@ class EmojiSearch {
             style_class: 'tkp-emoji-topbar-button', can_focus: false,
             child: new St.Icon({icon_name: 'osk-hide-symbolic'}),
         });
-        hide.connect('clicked', () => selection?.emit('close-request'));
+        hide.connect('clicked', () => {
+            delete keyboard._tkpOverviewKeep;  // hiding it in the overview is asked for
+            selection?.emit('close-request');
+        });
         this._topBar.add_child(toLetters);
         this._topBar.add_child(this._bar);
         this._topBar.add_child(this._tabs);
@@ -2605,6 +2616,9 @@ export default class TouchKeyboardPlus extends Extension {
         this._applyShowMode();
         this._settings.connectObject('changed', (_settings, key) => this._onSettingChanged(key), this);
         Main.inputMethod.connectObject('surrounding-text-set', () => onSurroundingText(), this);
+        Main.overview.connectObject(
+            'showing', () => this._overviewShowing(),
+            'hidden', () => delete Main.keyboard?.keyboardActor?._tkpOverviewKeep, this);
         this._focusIdle = 0;
         this._watchingFocus = false;
         this._lastFocus = null;
@@ -2616,6 +2630,7 @@ export default class TouchKeyboardPlus extends Extension {
     disable() {
         this._settings.disconnectObject(this);
         Main.inputMethod.disconnectObject(this);
+        Main.overview.disconnectObject(this);
         cancelLookup();
         lastSurrounding = null;
         spellCheckerInstance?.stop();
@@ -2708,9 +2723,30 @@ export default class TouchKeyboardPlus extends Extension {
 
     // ---- the keyboard's pages, size and keys ----------------------------------------------------------------
 
+    /**
+     * The overview opening (Super on the extra keys, or any other way) takes the focus from the window's text field,
+     * and GNOME hides the keyboard after a moment: a shown keyboard stays while the overview is open (typing starts
+     * its search), unless its hide key is used. Asking it to open again cancels the pending hide; close() below
+     * ignores later requests.
+     */
+    _overviewShowing() {
+        const keyboard = Main.keyboard?.keyboardActor;
+        if (!keyboard?._keyboardVisible)
+            return;
+        keyboard._tkpOverviewKeep = true;  // until the overview hides, or the hide key is used
+        keyboard.open(true);
+    }
+
     _patchKeyboard() {
         const proto = KeyboardUI.Keyboard.prototype;
         const self = this;
+
+        // Kept in the overview (_overviewShowing)
+        this._injections.overrideMethod(proto, 'close', original => function (...args) {
+            if (this._tkpOverviewKeep && Main.overview.visibleTarget)
+                return;
+            original.call(this, ...args);
+        });
 
         this._injections.overrideMethod(proto, '_updateLayout', original => function (groupName, purpose) {
             if (!self._keyClass) {
@@ -2817,8 +2853,10 @@ export default class TouchKeyboardPlus extends Extension {
         const position = this._settings.get_string('keyboard-position');
         const left = position === 'right' ? spare : position === 'left' ? 0 : spare / 2;
         // As inline style: St sets an actor's margins from its style whenever the style is recalculated (a key
-        // press can cause that), so margins set directly were reset to 0 and the keys went full width
-        container.set_style(`margin-left: ${Math.round(left)}px; margin-right: ${Math.round(spare - left)}px;`);
+        // press can cause that), so margins set directly were reset to 0 and the keys went full width. Below the
+        // keys, a margin clear of the screen's edge.
+        container.set_style(`margin-left: ${Math.round(left)}px; margin-right: ${Math.round(spare - left)}px; ` +
+            `margin-bottom: ${BOTTOM_MARGIN}px;`);
         container._ratio = 1e4;
         container.queue_relayout();
     }
@@ -3041,6 +3079,10 @@ export default class TouchKeyboardPlus extends Extension {
                 attachSpaceCursor(this);  // slide along it to move the cursor
             if (this._tkp?.className)
                 this.keyButton.add_style_class_name(this._tkp.className);
+            if (params?.iconName === 'osk-hide-symbolic') {
+                // Before the keyboard's own handler: hiding it in the overview is asked for
+                this.connect('released', () => delete keyboardOf(this)?._tkpOverviewKeep);
+            }
             if (this._tkp?.capsLock)
                 this.connect('released', () => toggleCapsLock(this));
             else if (params?.iconName === 'osk-shift-symbolic' && params?.hasAction)

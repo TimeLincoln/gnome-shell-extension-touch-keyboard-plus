@@ -16,8 +16,10 @@ GNOME's stock keyboard (they still get the long-press delay).
   and Enter (in the accent color) around the middle one, Shift on both sides of the bottom one with `,` and `.`
   after `m`, and `?123 emoji space ← → hide` below. Caps Lock latches, and tapping Shift twice also locks
   capitals; while they are locked, Shift and Caps Lock show in the accent color. `?123` opens Gboard's symbol pages
-  (`=\<` for more) and `1234` its number page (1 2 3 at the top, as on a phone); the number pad and extra keys
-  stay beside them, and beside the emoji panel.
+  (`=\<` for more), each with a hide key at the end of the bottom row. `1234` opens a number page: the digits as on
+  a phone (1 2 3 at the top), and to their left the number pad's navigation keys (Home, Ins, PgUp, End, Del, PgDn,
+  PrtSc, Fn and the arrows) and Gboard's symbols. The number pad and extra keys stay beside these pages, and beside the
+  emoji panel.
 - **Number pad**, in landscape only (default) or also in portrait, with its own key width and gap. A small Num Lock
   switch above it changes it to a PC keypad's navigation keys: Home, Ins, PgUp, End, Del, PgDn, Print Screen, the
   arrows, and Fn, where you slide to F1–F12 and lift to press it.
@@ -25,6 +27,8 @@ GNOME's stock keyboard (they still get the long-press delay).
   touched and up when lifted. Hold Ctrl and tap C for Ctrl+C (any key works with them, arrows included); Super
   tapped alone opens the overview. Shown in landscape only (default) or also in portrait, with their own key width
   and gap.
+- **Keyboard stays in the overview**: when the overview opens while the keyboard is shown (Super on the extra keys,
+  or any other way), the keyboard stays open; typing starts the overview's search. The hide key still hides it.
 - **Arrangement**: the order of the letters, the number pad and the extra keys, left to right (by default: extra
   keys, letters, number pad), set with up and down buttons in the preferences.
 - **Size**: the letter keys fill the width beside the other blocks (default), or have a key width as a percentage of
@@ -73,9 +77,10 @@ The number pad with Num Lock off: navigation keys, and Fn held open with F5 sele
 
 ![The number pad with Num Lock off: Home, Ins, PgUp, End, Del, PgDn, PrtSc, the arrows and Fn, with the F1–F12 picker open and F5 selected](screenshot-numlock-off.png)
 
-The number page (1234 on the symbol pages), as on Gboard: 1 2 3 at the top, with symbols around the digits.
+The number page (1234 on the symbol pages): Gboard's symbols, the number pad's navigation keys, then the digits as
+on a phone (1 2 3 at the top), with hide at the end of the bottom row.
 
-![The number page: wide digit keys 1 to 9 and 0 in a phone layout, with brackets, punctuation and math symbols on both sides, between the extra keys and the number pad](screenshot-numbers.png)
+![The number page: symbols, then Home, Ins, PgUp, End, Del, PgDn, PrtSc, Fn and the arrows, then the digits 1 to 9 and 0 in a phone layout with math symbols, Backspace, Enter, Tab, space and hide, between the extra keys and the number pad](screenshot-numbers.png)
 
 The emoji panel, in Gboard's layout: back, the search bar, a tab per category with the recently used emoji first.
 It takes the letters' place; the number pad and the extra keys stay beside it.
