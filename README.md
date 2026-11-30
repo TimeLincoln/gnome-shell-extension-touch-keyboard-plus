@@ -73,13 +73,19 @@ The number pad with Num Lock off: navigation keys, and Fn held open with F5 sele
 
 ![The number pad with Num Lock off: Home, Ins, PgUp, End, Del, PgDn, PrtSc, the arrows and Fn, with the F1–F12 picker open and F5 selected](screenshot-numlock-off.png)
 
+The number page (1234 on the symbol pages), as on Gboard: 1 2 3 at the top, with symbols around the digits.
+
+![The number page: wide digit keys 1 to 9 and 0 in a phone layout, with brackets, punctuation and math symbols on both sides, between the extra keys and the number pad](screenshot-numbers.png)
+
 The emoji panel, in Gboard's layout: back, the search bar, a tab per category with the recently used emoji first.
+It takes the letters' place; the number pad and the extra keys stay beside it.
 
-![The emoji panel: back button, search bar and category tabs along the top, recently used emoji shown](screenshot-emoji.png)
+![The emoji panel: back button, search bar and category tabs along the top, recently used emoji shown, between the extra keys and the number pad](screenshot-emoji.png)
 
-Searching for emoji: the letter keys type into the search, and results update as you type.
+Searching for emoji: the search takes the suggestion strip's row, the letter keys type into it, and results update
+as you type.
 
-![Emoji search: the query "happy" with matching emoji above the letter keys](screenshot-emoji-search.png)
+![Emoji search: the query "happy" with matching emoji in the row above the letter keys](screenshot-emoji-search.png)
 
 ## Install
 
