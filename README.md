@@ -25,8 +25,15 @@ GNOME's stock keyboard (they still get the long-press delay).
   arrows, and Fn, where you slide to F1–F12 and lift to press it.
 - **Extra keys** (optional): a column of Esc, Ctrl, Super and Alt that work like a hardware keyboard's, down while
   touched and up when lifted. Hold Ctrl and tap C for Ctrl+C (any key works with them, arrows included); Super
-  tapped alone opens the overview. Shown in landscape only (default) or also in portrait, with their own key width
-  and gap.
+  tapped alone opens the overview. Holding Ctrl, Alt or Super for the long-press delay without using another key
+  locks it (in the accent color), so a mouse can click the rest of a combination: the next key releases it, as
+  GNOME's Sticky Keys do, or clicking it again (lock Ctrl, then Alt, then click T for Ctrl+Alt+T). Shown in
+  landscape only (default) or also in portrait, with their own key width and gap.
+- **HTPC mode** (optional, for a TV and a mouse): turns on GNOME's Screen Keyboard accessibility setting, so the
+  keyboard is available without a touchscreen and opens when a text field is clicked, and turns it back off when
+  HTPC mode is turned off. A button in the top panel opens or closes the keyboard; it stays open until hidden (the
+  hide key or the panel button), however the focus moves; the key under the pointer is outlined in the accent
+  color; holding Shift locks capitals.
 - **Keyboard stays in the overview**: when the overview opens while the keyboard is shown (Super on the extra keys,
   or any other way), the keyboard stays open; typing starts the overview's search. The hide key still hides it.
 - **Arrangement**: the order of the letters, the number pad and the extra keys, left to right (by default: extra

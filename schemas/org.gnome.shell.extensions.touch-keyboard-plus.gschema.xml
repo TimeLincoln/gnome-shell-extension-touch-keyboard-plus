@@ -108,6 +108,16 @@
       <default>25</default>
       <summary>Keyboard height in portrait (% of the screen)</summary>
     </key>
+    <key name="htpc-mode" type="b">
+      <default>false</default>
+      <summary>HTPC mode</summary>
+      <description>For a TV and a mouse: turns on GNOME's Screen Keyboard accessibility setting (the keyboard is available with a mouse and opens when a text field is clicked); a button in the top panel opens or closes the keyboard; it stays open until hidden (hide key or panel button); the key under the pointer is highlighted; holding Shift locks capitals.</description>
+    </key>
+    <key name="htpc-restore-screen-keyboard" type="b">
+      <default>false</default>
+      <summary>HTPC mode turned the Screen Keyboard setting on</summary>
+      <description>Internal: turning HTPC mode off turns GNOME's Screen Keyboard accessibility setting back off.</description>
+    </key>
     <key name="show-mode" type="s">
       <choices>
         <choice value="touch"/>

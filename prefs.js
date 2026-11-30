@@ -261,6 +261,10 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
                 ['tablet', 'In tablet mode'],
                 ['always', 'Always, also in laptop mode'],
             ]));
+        general.add(switchRow(settings, 'htpc-mode', 'HTPC mode',
+            'For a TV and a mouse: turns on the Screen Keyboard accessibility setting, adds a top panel button, ' +
+            'keeps the keyboard open until hidden, highlights the key under the pointer, and holding Shift locks ' +
+            'capitals'));
         general.add(spinRow(settings, 'height-landscape', 'Height in landscape', 'Percentage of the screen height',
             20, 60, 1));
         general.add(spinRow(settings, 'height-portrait', 'Height in portrait', 'Percentage of the screen height',

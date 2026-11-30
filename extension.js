@@ -33,6 +33,7 @@ import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as KeyboardUI from 'resource:///org/gnome/shell/ui/keyboard.js';
 import * as InputSourceManager from 'resource:///org/gnome/shell/ui/status/keyboard.js';
@@ -148,6 +149,20 @@ function pressExtraKey(keyboard, keyval, down) {
 }
 
 let superAlone = false;  // the extra keys' Super is down and no other key has been used with it
+
+// Locking Ctrl, Super and Alt (the extra keys): held for the long-press delay with no other key used meanwhile, one
+// stays down when let go, so that a mouse can click the rest of a combination; the next key releases it (as GNOME's
+// Sticky Keys do), or clicking it again. Another key used while it is held makes a combination: it is let go then.
+let keysUsed = 0;  // other keys sent so far
+const lockedModifiers = new Set();  // the extra keys locked down: each has _tkpReleaseLock()
+
+/** A key other than Ctrl, Super or Alt was let go: locked modifiers are let go after it. */
+function releaseLockedModifiers(keyval) {
+    if (MODIFIER_KEYVALS.has(keyval))
+        return;
+    for (const key of [...lockedModifiers])
+        key._tkpReleaseLock();
+}
 
 /** Another key was used while Super was held: Super's release is not "Super alone" (the overview). */
 function keyUsedWithSuper(keyval) {
@@ -432,6 +447,14 @@ function restoreEmojiPanel(keyboard) {
     }
 }
 
+/** The user asks to hide the keyboard (hide key, panel button): not one of the requests it ignores (close). */
+function closeAsked(keyboard) {
+    if (!keyboard)
+        return;
+    keyboard._tkpCloseAsked = true;
+    delete keyboard._tkpOverviewKeep;
+}
+
 /** The middle of GNOME's suggestion strip, in `page`'s coordinates (above it: negative). */
 function stripMiddle(page) {
     const keyboard = Main.keyboard?.keyboardActor;
@@ -443,6 +466,46 @@ function stripMiddle(page) {
 }
 
 const BOTTOM_MARGIN = 12;  // logical pixels below the keys (scaled with the display)
+
+/**
+ * A key's button, touched (or clicked) in the space around it too: the space between keys belongs to the nearest
+ * key, as on Gboard, while only the key itself is drawn. Its picking area reaches out by the padding of its key
+ * container (half the space between two keys), so that neighbors meet halfway.
+ */
+const KeyButton = GObject.registerClass(class TkpKeyButton extends St.Button {
+    /** The button's box with its container's padding around it, in its own coordinates. */
+    _reach() {
+        const box = this.get_allocation_box();
+        const container = this.get_parent();
+        const node = container?.get_theme_node ? container.get_theme_node() : null;
+        const pad = side => node ? node.get_padding(side) : 0;
+        return new Clutter.ActorBox({
+            x1: -pad(St.Side.LEFT), y1: -pad(St.Side.TOP),
+            x2: box.get_width() + pad(St.Side.RIGHT), y2: box.get_height() + pad(St.Side.BOTTOM),
+        });
+    }
+
+    vfunc_pick(context) {
+        super.vfunc_pick(context);
+        if (this.reactive && this.mapped)
+            this.pick_box(context, this._reach());
+    }
+
+    // Picking skips actors whose paint volume misses the point: it covers the reach too
+    vfunc_get_paint_volume(volume) {
+        if (!super.vfunc_get_paint_volume(volume))
+            return false;
+        const reach = this._reach();
+        const origin = volume.get_origin();
+        const x1 = Math.min(origin.x, reach.x1), y1 = Math.min(origin.y, reach.y1);
+        const x2 = Math.max(origin.x + volume.get_width(), reach.x2);
+        const y2 = Math.max(origin.y + volume.get_height(), reach.y2);
+        volume.set_origin(new Graphene.Point3D({x: x1, y: y1, z: origin.z}));
+        volume.set_width(x2 - x1);
+        volume.set_height(y2 - y1);
+        return true;
+    }
+});
 
 let ext = null;  // the enabled extension, read by the patched methods
 let pendingTag = null;  // the tag of the Key being constructed (Key._init calls _makeKey for its own button)
@@ -1082,7 +1145,7 @@ class EmojiSearch {
             child: new St.Icon({icon_name: 'osk-hide-symbolic'}),
         });
         hide.connect('clicked', () => {
-            delete keyboard._tkpOverviewKeep;  // hiding it in the overview is asked for
+            closeAsked(keyboard);
             selection?.emit('close-request');
         });
         this._topBar.add_child(toLetters);
@@ -1626,8 +1689,9 @@ function letterKeys(level) {
     for (const child of level.get_children()) {
         if (!child._tkpLetter || !child.keyButton?.mapped)
             continue;
-        const [x, y] = child.keyButton.get_transformed_position();
-        const [width, height] = child.keyButton.get_transformed_size();
+        // The key's whole cell, the space around it included (KeyButton: touches there go to it too)
+        const [x, y] = child.get_transformed_position();
+        const [width, height] = child.get_transformed_size();
         keys.push({key: child, letter: child._tkpLetter, x, y, width, height});
     }
     return keys;
@@ -2616,6 +2680,9 @@ export default class TouchKeyboardPlus extends Extension {
         this._applyShowMode();
         this._settings.connectObject('changed', (_settings, key) => this._onSettingChanged(key), this);
         Main.inputMethod.connectObject('surrounding-text-set', () => onSurroundingText(), this);
+        this._panelButton = null;
+        this._syncPanelButton();
+        this._syncScreenKeyboard(this._settings.get_boolean('htpc-mode'));
         Main.overview.connectObject(
             'showing', () => this._overviewShowing(),
             'hidden', () => delete Main.keyboard?.keyboardActor?._tkpOverviewKeep, this);
@@ -2631,6 +2698,9 @@ export default class TouchKeyboardPlus extends Extension {
         this._settings.disconnectObject(this);
         Main.inputMethod.disconnectObject(this);
         Main.overview.disconnectObject(this);
+        this._panelButton?.destroy();
+        this._panelButton = null;
+        this._syncScreenKeyboard(false);
         cancelLookup();
         lastSurrounding = null;
         spellCheckerInstance?.stop();
@@ -2666,6 +2736,7 @@ export default class TouchKeyboardPlus extends Extension {
         realCommit = null;
         Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-outline');
         Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-plain');
+        Main.keyboard?.keyboardActor?.remove_style_class_name('tkp-htpc');
         this._rebuild();  // the stock keys again
         this._settings = null;
         ext = null;
@@ -2683,6 +2754,10 @@ export default class TouchKeyboardPlus extends Extension {
         if (key === 'show-mode') {
             this._applyShowMode();
             this._syncFocusWatch();
+        } else if (key === 'htpc-mode') {
+            this._syncPanelButton();
+            this._syncScreenKeyboard(this._settings.get_boolean('htpc-mode'));
+            this._rebuild();  // the hover style
         } else if (key === 'swipe-typing') {
             helperPathCache = null;
             if (!swipeEnabled())
@@ -2737,13 +2812,65 @@ export default class TouchKeyboardPlus extends Extension {
         keyboard.open(true);
     }
 
+    /**
+     * HTPC mode turns GNOME's Screen Keyboard accessibility setting on (the keyboard is then available with a mouse,
+     * and opens when a text field is clicked); turning it off, or disabling the extension, turns that back off if
+     * HTPC mode was what turned it on (htpc-restore-screen-keyboard).
+     */
+    _syncScreenKeyboard(on) {
+        const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'});
+        if (on) {
+            if (!a11y.get_boolean('screen-keyboard-enabled')) {
+                this._settings.set_boolean('htpc-restore-screen-keyboard', true);
+                a11y.set_boolean('screen-keyboard-enabled', true);
+            }
+        } else if (this._settings.get_boolean('htpc-restore-screen-keyboard')) {
+            this._settings.set_boolean('htpc-restore-screen-keyboard', false);
+            a11y.set_boolean('screen-keyboard-enabled', false);
+        }
+    }
+
+    /** HTPC mode: a button in the top panel opens the keyboard, or closes it when it is shown. */
+    _syncPanelButton() {
+        const wanted = this._settings.get_boolean('htpc-mode');
+        if (!wanted) {
+            this._panelButton?.destroy();
+            this._panelButton = null;
+            return;
+        }
+        if (this._panelButton)
+            return;
+        const button = new PanelMenu.Button(0.0, 'Touch Keyboard Plus', true);
+        button.can_focus = false;  // the text field keeps the focus, so the keys type into it
+        button.add_child(new St.Icon({icon_name: 'input-keyboard-symbolic', style_class: 'system-status-icon'}));
+        const click = new Clutter.ClickGesture();
+        click.connect('recognize', () => {
+            const keyboard = Main.keyboard?.keyboardActor;
+            if (!keyboard)
+                return;
+            if (keyboard._keyboardVisible) {
+                closeAsked(keyboard);
+                keyboard.close(true);
+            } else {
+                keyboard.open(true);
+            }
+        });
+        button.add_action(click);
+        Main.panel.addToStatusArea(this.uuid, button);
+        this._panelButton = button;
+    }
+
     _patchKeyboard() {
         const proto = KeyboardUI.Keyboard.prototype;
         const self = this;
 
-        // Kept in the overview (_overviewShowing)
+        // Kept in the overview (_overviewShowing), and in HTPC mode (a mouse click elsewhere takes the focus from
+        // the text field): only the hide key, the emoji panel's hide or the panel button (closeAsked) hide it then
         this._injections.overrideMethod(proto, 'close', original => function (...args) {
-            if (this._tkpOverviewKeep && Main.overview.visibleTarget)
+            const asked = this._tkpCloseAsked;
+            delete this._tkpCloseAsked;
+            if (!asked && this._keyboardVisible &&
+                ((this._tkpOverviewKeep && Main.overview.visibleTarget) || self._settings.get_boolean('htpc-mode')))
                 return;
             original.call(this, ...args);
         });
@@ -2862,6 +2989,11 @@ export default class TouchKeyboardPlus extends Extension {
     }
 
     _applyKeyStyle(keyboard) {
+        // HTPC mode: the key under the pointer is highlighted
+        if (this._settings.get_boolean('htpc-mode'))
+            keyboard.add_style_class_name('tkp-htpc');
+        else
+            keyboard.remove_style_class_name('tkp-htpc');
         const style = this._settings.get_string('key-style');
         for (const [name, className] of [['outline', 'tkp-outline'], ['plain', 'tkp-plain']]) {
             if (style === name)
@@ -2944,6 +3076,8 @@ export default class TouchKeyboardPlus extends Extension {
         });
         this._injections.overrideMethod(proto, 'keyvalPress', original => function (keyval) {
             keyUsedWithSuper(keyval);
+            if (!MODIFIER_KEYVALS.has(keyval))
+                keysUsed++;
             swipeInputHappened();
             clearWordFix();
             // Backspace in a word the cursor was moved to: the word is looked up again afterwards
@@ -2962,6 +3096,7 @@ export default class TouchKeyboardPlus extends Extension {
             if (this._tkpSearch?.active)
                 return;
             original.call(this, keyval);
+            releaseLockedModifiers(keyval);
         });
 
         this._injections.overrideMethod(proto, 'toggleDelete', () => function (enabled) {
@@ -3081,7 +3216,7 @@ export default class TouchKeyboardPlus extends Extension {
                 this.keyButton.add_style_class_name(this._tkp.className);
             if (params?.iconName === 'osk-hide-symbolic') {
                 // Before the keyboard's own handler: hiding it in the overview is asked for
-                this.connect('released', () => delete keyboardOf(this)?._tkpOverviewKeep);
+                this.connect('released', () => closeAsked(keyboardOf(this)));
             }
             if (this._tkp?.capsLock)
                 this.connect('released', () => toggleCapsLock(this));
@@ -3097,7 +3232,7 @@ export default class TouchKeyboardPlus extends Extension {
             if (main)
                 this._tkp = pendingTag;
             const hint = main && ext?.hints ? this._tkp?.hint : null;
-            const button = new St.Button({style_class: 'keyboard-key', x_expand: true});
+            const button = new KeyButton({style_class: 'keyboard-key', x_expand: true});
             const text = label || commitString;
 
             if (icon) {
@@ -3123,6 +3258,15 @@ export default class TouchKeyboardPlus extends Extension {
             // Fn: its picker opens at once
             longPress.set_long_press_duration_ms(main && this._tkp?.functionKeys ? 1 : ext?.delay ?? -1);
             longPress.connect('recognize', () => {
+                if (main && icon === 'osk-shift-symbolic') {
+                    // HTPC mode: Shift held locks capitals, as Caps Lock does (GNOME's own long press waits for
+                    // a release from this key, which the capitals page hides); the next click on Shift unlocks
+                    this._tkpLongPressed = true;
+                    const keyboard = keyboardOf(this);
+                    if (keyboard)
+                        setCapsLock(keyboard, true);
+                    return;
+                }
                 this.emit('long-press');
                 if (!main)
                     return;
@@ -3158,9 +3302,34 @@ export default class TouchKeyboardPlus extends Extension {
             };
             longPress.connect('end', endAction);
             longPress.connect('cancel', endAction);
-            const releaseHeld = () => {
+            if (main) {
+                this._tkpReleaseLock = () => {  // lockedModifiers: the next key was used
+                    this._tkpUnlock = true;
+                    releaseHeld();
+                };
+            }
+            const releaseHeld = (force = false) => {
+                if (this._tkpLockTimer) {
+                    GLib.source_remove(this._tkpLockTimer);
+                    this._tkpLockTimer = 0;
+                }
                 if (!this._tkpHeldKeyval)
                     return;
+                if (this._tkpLocked && !this._tkpUnlock && !force)
+                    return;  // locked down: let go by the next key, or clicking it again
+                if (!this._tkpLocked && this._tkpLockReady && keysUsed === this._tkpKeysAtPress && !force) {
+                    // Held long enough, and no combination made meanwhile: it stays down
+                    this._tkpLockReady = false;
+                    this._tkpLocked = true;
+                    lockedModifiers.add(this);
+                    return;
+                }
+                this._tkpLockReady = false;
+                if (this._tkpLocked || this.keyButton?.has_style_pseudo_class('latched')) {
+                    this._tkpLocked = this._tkpUnlock = false;
+                    lockedModifiers.delete(this);
+                    this.setLatched(false);
+                }
                 if (this._tkp?.physical) {
                     pressExtraKey(keyboardOf(this), this._tkpHeldKeyval, false);
                 } else if (this._tkpStopRepeat) {
@@ -3172,12 +3341,14 @@ export default class TouchKeyboardPlus extends Extension {
                 this._tkpHeldKeyval = 0;
                 holdCursor(this, false);
             };
-            longPress.connect('end', releaseHeld);
-            longPress.connect('cancel', releaseHeld);
+            longPress.connect('end', () => releaseHeld());
+            longPress.connect('cancel', () => releaseHeld());
             // Not on the extra keys: they are held while other keys are tapped (Ctrl+C), and a recognized long
             // press would end their hold and cancel the other key's tap. Not on Shift: holding it does not lock
-            // capitals (a double tap or Caps Lock does); it is a tap however long it is held.
-            if (!(main && (this._tkp?.physical || icon === 'osk-shift-symbolic')))
+            // capitals (a double tap or Caps Lock does); it is a tap however long it is held. Except in HTPC
+            // mode, where holding Shift with the mouse locks capitals (GNOME's own long press on Shift).
+            const shiftLongPress = !!ext?._settings.get_boolean('htpc-mode');
+            if (!(main && (this._tkp?.physical || (icon === 'osk-shift-symbolic' && !shiftLongPress))))
                 button.add_action(longPress);
 
             if (main) {
@@ -3198,9 +3369,24 @@ export default class TouchKeyboardPlus extends Extension {
                             }
                             this._tkpHeldKeyval = this._keyval;
                         }
-                        if (this._tkp?.physical && this._keyval && !this._tkpHeldKeyval) {
+                        if (this._tkp?.physical && this._tkpLocked) {
+                            this._tkpUnlock = true;  // a locked modifier: released when this click ends
+                        } else if (this._tkp?.physical && this._keyval && !this._tkpHeldKeyval) {
                             pressExtraKey(keyboardOf(this), this._keyval, true);  // up again on lift
                             this._tkpHeldKeyval = this._keyval;
+                            // Ctrl, Super or Alt held for the long-press delay: shown locked, and locks when let go
+                            // unless a combination was made meanwhile (see lockedModifiers)
+                            if (MODIFIER_KEYVALS.has(this._keyval)) {
+                                this._tkpKeysAtPress = keysUsed;
+                                this._tkpLockTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ext?.delay ?? 500, () => {
+                                    this._tkpLockTimer = 0;
+                                    if (keysUsed === this._tkpKeysAtPress) {
+                                        this._tkpLockReady = true;
+                                        this.setLatched(true);
+                                    }
+                                    return GLib.SOURCE_REMOVE;
+                                });
+                            }
                         }
                         if (!this._hasAction && !this._keyval)  // characters only, as on Android
                             showPreview(button, text);
@@ -3223,7 +3409,7 @@ export default class TouchKeyboardPlus extends Extension {
                 });
                 button.connect('destroy', () => {
                     hidePreview();
-                    releaseHeld();
+                    releaseHeld(true);
                 });
             }
 
