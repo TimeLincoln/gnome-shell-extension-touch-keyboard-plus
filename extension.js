@@ -82,6 +82,7 @@ function syncNumLock() {
         toggle._tkpSwitch.state = numLock;
 }
 
+const stripEnds = new Set();  // each page's end of the suggestion strip (addStripEnd)
 const swipeCredits = new Set();  // "Powered by FUTO Swipe" on each page, shown by syncSwipeCredit
 
 /**
@@ -91,6 +92,9 @@ const swipeCredits = new Set();  // "Powered by FUTO Swipe" on each page, shown 
 function addStripEnd(page, numpad) {
     const end = new St.BoxLayout({style_class: 'tkp-strip-end'});
     end._tkpStripEnd = true;
+    end.visible = !Main.keyboard?.keyboardActor?._tkpSearch?.active;
+    stripEnds.add(end);
+    end.connect('destroy', () => stripEnds.delete(end));
     const credit = new St.Label({
         text: 'Powered by FUTO Swipe', style_class: 'tkp-swipe-credit', y_align: Clutter.ActorAlign.CENTER,
         visible: creditShown,
@@ -1018,6 +1022,15 @@ function withEmojiPresentation(emoji) {
     return emoji.endsWith('\uFE0F') ? emoji : `${emoji}\uFE0F`;
 }
 
+/** The search bar's label: GNOME's symbolic search icon (not the 🔍 emoji), then "Search emoji". */
+function searchBarContent() {
+    const box = new St.BoxLayout({style_class: 'tkp-emoji-search-bar-content', x_align: Clutter.ActorAlign.START});
+    box.add_child(new St.Icon({icon_name: 'edit-find-symbolic', style_class: 'tkp-emoji-search-icon',
+        y_align: Clutter.ActorAlign.CENTER}));
+    box.add_child(new St.Label({text: 'Search emoji', y_align: Clutter.ActorAlign.CENTER}));
+    return box;
+}
+
 /** The search bar on a keyboard's emoji panel, and the search strip shown above the letter keys while searching. */
 class EmojiSearch {
     constructor(keyboard) {
@@ -1036,7 +1049,7 @@ class EmojiSearch {
         toLetters.connect('clicked', () => selection?.emit('toggle'));
         this._bar = new St.Button({
             style_class: 'tkp-emoji-search-bar', can_focus: false,
-            child: new St.Label({text: '\u{1F50D}  Search emoji', x_align: Clutter.ActorAlign.START}),
+            child: searchBarContent(),
         });
         this._bar.connect('clicked', () => this.enter());
         this._tabs = new St.BoxLayout({style_class: 'tkp-emoji-tabs', x_expand: true});
@@ -1219,7 +1232,7 @@ class EmojiSearch {
         this._query = '';
         this._switching(() => this._keyboard._setEmojiActive(false));
         this._keyboard._setActiveLevel('default');
-        this._strip.show();
+        this._showInSuggestionsRow(true);
         this._update();
     }
 
@@ -1227,9 +1240,34 @@ class EmojiSearch {
         if (!this.active)
             return;
         this.active = false;
-        this._strip.hide();
+        this._showInSuggestionsRow(false);
         if (toEmojiPanel)
             this._switching(() => this._keyboard._setEmojiActive(true));
+    }
+
+    /**
+     * The search takes the suggestion strip's row (and height) while it is open: GNOME's strip, with "Powered by
+     * FUTO Swipe" and the Num Lock switch, is hidden, and kept hidden if suggestions arrive meanwhile.
+     */
+    _showInSuggestionsRow(searching) {
+        const suggestions = this._keyboard._suggestions;
+        suggestions?.disconnectObject(this);
+        if (searching) {
+            const height = suggestions?.visible ? suggestions.height : 0;
+            // Exactly the strip's height, so the keys do not move
+            this._strip.set_style(height ? `height: ${Math.round(height)}px;` : null);
+            suggestions?.hide();
+            suggestions?.connectObject('notify::visible', () => {
+                if (this.active && suggestions.visible)
+                    suggestions.hide();
+            }, this);
+            this._strip.show();
+        } else {
+            this._strip.hide();
+            suggestions?.show();
+        }
+        for (const end of stripEnds)
+            end.visible = !searching;
     }
 
     _switching(callback) {

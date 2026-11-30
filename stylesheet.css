@@ -148,6 +148,14 @@
   color: rgba(255, 255, 255, 0.65);
 }
 
+.tkp-emoji-search-bar-content {
+  spacing: 8px;
+}
+
+.tkp-emoji-search-icon {
+  icon-size: 1em;
+}
+
 .tkp-emoji-search-bar:hover,
 .tkp-emoji-search-bar:active {
   background-color: rgba(255, 255, 255, 0.16);
@@ -179,8 +187,9 @@
   font-size: 2.2em;
 }
 
+/* In the suggestion strip's row, at its height (set while searching) */
 .tkp-emoji-search-strip {
-  padding: 4px 8px;
+  padding: 0 8px;
   spacing: 8px;
   min-height: 48px;
 }
