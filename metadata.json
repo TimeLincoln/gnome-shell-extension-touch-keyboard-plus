@@ -2,7 +2,7 @@
   "uuid": "touch-keyboard-plus@timelincoln.github.io",
   "name": "Touch Keyboard Plus",
   "description": "Improves GNOME's on-screen keyboard (US English layout): Gboard's tablet layout, long press for symbols and numbers, an optional number pad (with Num Lock: navigation keys and F1–F12) and extra keys (Esc, Ctrl, Super, Alt) in the order you choose, swipe typing with an optional helper, word suggestions, sliding the spacebar to move the cursor, emoji search, adjustable size and look, showing the keyboard when a text field gets focus in tablet mode, and an HTPC mode for a TV and a mouse.",
-  "version-name": "0.3",
+  "version-name": "0.3.1",
   "shell-version": [
     "51"
   ],
