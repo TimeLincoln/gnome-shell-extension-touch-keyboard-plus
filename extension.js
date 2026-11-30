@@ -2130,6 +2130,45 @@ function holdCursor(holder, held, delay = lookupDelay()) {
     }
 }
 
+/**
+ * The cursor was moved (a tap or click in the text, the arrows), not just carried along by typing. With the text
+ * unchanged, any move; with it changed, a cursor that is not where the change leaves it: typing and deleting leave it
+ * at the end of what changed. Tapping into a word just typed is both at once: the tap ends Typing Booster's word,
+ * which goes into the text, and the cursor lands inside it.
+ */
+function cursorMoved(previous, current) {
+    if (previous.text === current.text)
+        return previous.cursor !== current.cursor;
+    // The changed part: what the two texts share at the start and at the end is unchanged (in characters, as the
+    // cursor is counted). With a repeated letter at the edit it can be placed two ways: either will do.
+    const before = [...previous.text], after = [...current.text];
+    const fits = shareStartFirst => {
+        let start = 0, end = 0;
+        const sameStart = () => start < before.length - end && start < after.length - end &&
+            before[start] === after[start];
+        const sameEnd = () => end < before.length - start && end < after.length - start &&
+            before[before.length - 1 - end] === after[after.length - 1 - end];
+        if (shareStartFirst) {
+            while (sameStart())
+                start++;
+            while (sameEnd())
+                end++;
+        } else {
+            while (sameEnd())
+                end++;
+            while (sameStart())
+                start++;
+        }
+        // Typing leaves the cursor after the new text; deleting, where the text was taken out. A change elsewhere
+        // (a word corrected before the cursor, text added after it) carries the cursor along
+        return current.cursor === after.length - end || current.cursor === start ||
+            (current.cursor >= after.length - end &&
+             after.length - current.cursor === before.length - previous.cursor) ||
+            (current.cursor <= start && current.cursor === previous.cursor);
+    };
+    return !fits(true) && !fits(false);
+}
+
 function onSurroundingText() {
     let text, cursor, anchor;
     try {
@@ -2139,8 +2178,8 @@ function onSurroundingText() {
     }
     const previous = lastSurrounding;
     lastSurrounding = {text, cursor};
-    if (text === null || !previous || previous.text !== text || previous.cursor === cursor)
-        return;  // only the cursor moving, not typing
+    if (text === null || !previous || previous.text === null || !cursorMoved(previous, {text, cursor}))
+        return;  // typing, not the cursor moving
     if (GLib.get_monotonic_time() < ownCursorUntil)
         return;
     cancelLookup();
