@@ -161,16 +161,32 @@ function keyUsedWithSuper(keyval) {
  * not done it shortly after the release, it is asked to.
  */
 function overlayKeyIfMissed() {
+    cancelOverlayKeyWait();
     let done = false;
-    const id = global.display.connect('overlay-key', () => {
+    overlayKeySignalId = global.display.connect('overlay-key', () => {
         done = true;
     });
-    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
-        global.display.disconnect(id);
+    overlayKeyTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+        overlayKeyTimeoutId = 0;
+        global.display.disconnect(overlayKeySignalId);
+        overlayKeySignalId = 0;
         if (!done)
             global.display.emit('overlay-key');
         return GLib.SOURCE_REMOVE;
     });
+}
+
+let overlayKeySignalId = 0;  // overlayKeyIfMissed waiting for GNOME's own overlay key action
+let overlayKeyTimeoutId = 0;
+
+/** Stops overlayKeyIfMissed's wait (disable()). */
+function cancelOverlayKeyWait() {
+    if (overlayKeyTimeoutId)
+        GLib.source_remove(overlayKeyTimeoutId);
+    overlayKeyTimeoutId = 0;
+    if (overlayKeySignalId)
+        global.display.disconnect(overlayKeySignalId);
+    overlayKeySignalId = 0;
 }
 
 /** The blocks beside the letters, with their settings: their keys are sized on their own. */
@@ -1344,10 +1360,21 @@ class EmojiSearch {
                 selection.setRatio(...ratio);  // the bottom row back
         }
         this._bar.disconnect(this._barClickedId);
-        this._topBar.destroy();  // with the back button, the search bar, the tabs and hide
-        this._strip.destroy();  // with the field, the results and their scroll view
-        this._topBar = this._bar = this._tabs = null;
-        this._strip = this._field = this._results = this._scroll = null;
+        // Children first, each on its own (destroying a container destroys its children too)
+        this._bar.destroy();
+        this._bar = null;
+        this._tabs.destroy();
+        this._tabs = null;
+        this._topBar.destroy();
+        this._topBar = null;
+        this._results.destroy();
+        this._results = null;
+        this._field.destroy();
+        this._field = null;
+        this._scroll.destroy();
+        this._scroll = null;
+        this._strip.destroy();
+        this._strip = null;
     }
 }
 
@@ -2600,6 +2627,7 @@ export default class TouchKeyboardPlus extends Extension {
         }
         this._stopFocusWatch();
         removePendingSources();
+        cancelOverlayKeyWait();
         this._restoreShowMode();
         this._injections.clear();
         this._injections = null;
