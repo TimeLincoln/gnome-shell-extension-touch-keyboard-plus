@@ -16,7 +16,9 @@ GNOME's stock keyboard (they still get the long-press delay).
   and Enter (in the accent color) around the middle one, Shift on both sides of the bottom one with `,` and `.`
   after `m`, and `?123 emoji space ← → hide` below. Caps Lock latches, and tapping Shift twice also locks
   capitals; while they are locked, Shift and Caps Lock show in the accent color.
-- **Number pad**, in landscape only (default) or also in portrait, with its own key width and gap.
+- **Number pad**, in landscape only (default) or also in portrait, with its own key width and gap. A small Num Lock
+  switch above it changes it to a PC keypad's navigation keys: Home, Ins, PgUp, End, Del, PgDn, Print Screen, the
+  arrows, and Fn, where you slide to F1–F12 and lift to press it.
 - **Extra keys** (optional): a column of Esc, Ctrl, Super and Alt that work like a hardware keyboard's, down while
   touched and up when lifted. Hold Ctrl and tap C for Ctrl+C (any key works with them, arrows included); Super
   tapped alone opens the overview. Shown in landscape only (default) or also in portrait, with their own key width

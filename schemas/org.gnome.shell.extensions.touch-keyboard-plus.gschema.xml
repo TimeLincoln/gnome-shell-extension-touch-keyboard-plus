@@ -26,7 +26,7 @@
     <key name="numpad-enabled" type="b">
       <default>true</default>
       <summary>Number pad</summary>
-      <description>A 3-column number pad, placed by block-order (to the right of the letters by default).</description>
+      <description>A 3-column number pad with a Num Lock switch above it (off: navigation keys), placed by block-order (to the right of the letters by default).</description>
     </key>
     <key name="keyboard-position" type="s">
       <choices>
@@ -36,6 +36,11 @@
       </choices>
       <default>'center'</default>
       <summary>Where the keyboard sits when fill-width is off</summary>
+    </key>
+    <key name="num-lock" type="b">
+      <default>true</default>
+      <summary>Number pad Num Lock</summary>
+      <description>The number pad's Num Lock switch, remembered: on, digits; off, navigation keys. Separate from a hardware keyboard's Num Lock.</description>
     </key>
     <key name="numpad-orientation" type="s">
       <choices>

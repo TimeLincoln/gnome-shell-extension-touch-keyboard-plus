@@ -109,6 +109,11 @@
   border-radius: 8px;
 }
 
+/* The Fn key's picker (F1 to F12): smaller labels */
+.tkp-picker-cell.tkp-picker-key {
+  font-size: 1.6em;
+}
+
 .tkp-picker-item:selected {
   background-color: -st-accent-color;
 }
@@ -274,7 +279,29 @@
   font-weight: bold;
 }
 
+/* Its font is the strip end's (.tkp-strip-end), the same as the Num Lock switch's label */
 .tkp-swipe-credit {
-  font-size: 0.8em;
   color: rgba(255, 255, 255, 0.5);
+}
+
+/* The end of the suggestion strip: "Powered by FUTO Swipe", and the Num Lock switch with a number pad */
+.tkp-strip-end {
+  spacing: 16px;
+  font-size: 0.9em;
+  font-weight: 600;
+}
+
+/* The small Num Lock switch above the number pad */
+.tkp-numlock-toggle {
+  border-radius: 99px;
+  padding: 2px 4px 2px 12px;
+  color: #ffffff;
+}
+
+.tkp-numlock-toggle:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.tkp-numlock-box {
+  spacing: 8px;
 }

@@ -27,10 +27,12 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Graphene from 'gi://Graphene';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as KeyboardUI from 'resource:///org/gnome/shell/ui/keyboard.js';
 import * as InputSourceManager from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -41,7 +43,77 @@ const HINTS = [
     ['@', '#', '$', '_', '&', '-', '+', '(', ')'],
     ['*', '"', "'", ':', ';', '!', '?'],
 ];
-const NUMPAD = [['7', '8', '9'], ['4', '5', '6'], ['1', '2', '3']];
+// The number pad, top to bottom, as two sets of keys in the same places: Num Lock on, and Num Lock off (a PC
+// keypad's navigation keys, arrows as an inverted T, and Fn: F1 to F12). Keys as in GNOME's layout files.
+const NUMPAD_ON = [
+    [{strings: ['7']}, {strings: ['8']}, {strings: ['9']}],
+    [{strings: ['4']}, {strings: ['5']}, {strings: ['6']}],
+    [{strings: ['1']}, {strings: ['2']}, {strings: ['3']}],
+    [{strings: ['+']}, {strings: ['0']}, {strings: ['.']}],
+];
+const NUMPAD_OFF = [
+    [{keyval: '0xff50', label: 'Home'}, {keyval: '0xff63', label: 'Ins'}, {keyval: '0xff55', label: 'PgUp'}],
+    [{keyval: '0xff57', label: 'End'}, {keyval: '0xffff', label: 'Del'}, {keyval: '0xff56', label: 'PgDn'}],
+    [{keyval: '0xff61', label: 'PrtSc'}, {keyval: '0xff52', iconName: 'go-up-symbolic'}, {action: 'functionKeys', label: 'Fn'}],
+    [
+        {keyval: '0xff51', iconName: 'go-previous-symbolic'},
+        {keyval: '0xff54', iconName: 'go-down-symbolic'},
+        {keyval: '0xff53', iconName: 'go-next-symbolic'},
+    ],
+];
+// The Fn key's picker: F1 to F12, two rows of six
+const FUNCTION_KEYS = Array.from({length: 12}, (_, i) => ({label: `F${i + 1}`, keyval: Clutter.KEY_F1 + i}));
+let numLock = true;  // the number pad's Num Lock (the num-lock setting): digits when on, navigation keys when off
+const numpadKeys = new Set();  // the number pad's keys (all levels), shown as Num Lock has it
+const numLockToggles = new Set();  // the switches above the number pad (one per level)
+let creditShown = false;  // "Powered by FUTO Swipe": swipe typing is available and the strip is empty
+
+/** The switch was tapped: remembered in the num-lock setting, which shows it (_onSettingChanged). */
+function toggleNumLock() {
+    ext?._settings.set_boolean('num-lock', !numLock);
+}
+
+function syncNumLock() {
+    numLock = ext?._settings.get_boolean('num-lock') ?? true;
+    for (const key of numpadKeys)
+        key.visible = key._tkp.numLockOn === numLock;
+    for (const toggle of numLockToggles)
+        toggle._tkpSwitch.state = numLock;
+}
+
+const swipeCredits = new Set();  // "Powered by FUTO Swipe" on each page, shown by syncSwipeCredit
+
+/**
+ * The end of GNOME's suggestion strip, for a page (placed by KeyGridLayout, in the strip's row): "Powered by FUTO
+ * Swipe", and with a number pad the small Num Lock switch. In one box, so they line up.
+ */
+function addStripEnd(page, numpad) {
+    const end = new St.BoxLayout({style_class: 'tkp-strip-end'});
+    end._tkpStripEnd = true;
+    const credit = new St.Label({
+        text: 'Powered by FUTO Swipe', style_class: 'tkp-swipe-credit', y_align: Clutter.ActorAlign.CENTER,
+        visible: creditShown,
+    });
+    credit.connect('destroy', () => swipeCredits.delete(credit));
+    swipeCredits.add(credit);
+    end.add_child(credit);
+    if (numpad) {
+        const toggleSwitch = new PopupMenu.Switch(numLock);
+        // Shown only: GNOME's switch takes touches itself (its handle is dragged), which the button must get
+        toggleSwitch.reactive = false;
+        const box = new St.BoxLayout({style_class: 'tkp-numlock-box'});
+        box.add_child(new St.Label({text: 'Num Lock', y_align: Clutter.ActorAlign.CENTER}));
+        box.add_child(toggleSwitch);
+        const toggle = new St.Button({style_class: 'tkp-numlock-toggle', child: box, can_focus: false,
+            y_align: Clutter.ActorAlign.CENTER});
+        toggle._tkpSwitch = toggleSwitch;
+        toggle.connect('clicked', () => toggleNumLock());
+        toggle.connect('destroy', () => numLockToggles.delete(toggle));
+        numLockToggles.add(toggle);
+        end.add_child(toggle);
+    }
+    page.add_child(end);
+}
 // The extra keys, top to bottom: they work like a hardware keyboard's (down while touched, up when lifted)
 const EXTRA_KEYS = [['0xff1b', 'Esc'], ['0xffe3', 'Ctrl'], ['0xffeb', 'Super'], ['0xffe9', 'Alt']];
 const MODIFIER_KEYVALS = new Set([0xffe3, 0xffeb, 0xffe9]);
@@ -233,6 +305,19 @@ class KeyGridLayout extends Clutter.LayoutManager {
         });
         const byName = Object.fromEntries(parts.map(part => [part.name, part]));
         for (const child of container.get_children()) {
+            if (child._tkpStripEnd) {
+                // In GNOME's suggestion strip, above the page: ending over the number pad's right edge, else the
+                // page's
+                const [, w] = child.get_preferred_width(-1);
+                const [, h] = child.get_preferred_height(w);
+                const right = byName.numpad ? Math.round(x.numpad + byName.numpad.columns * byName.numpad.unit)
+                    : Math.round(at);
+                const childBox = new Clutter.ActorBox();
+                childBox.set_origin(right - w, Math.round(stripMiddle(container) - h / 2));
+                childBox.set_size(w, h);
+                child.allocate(childBox);
+                continue;
+            }
             const cell = this._cells.get(child);
             if (!cell)
                 continue;
@@ -248,6 +333,16 @@ class KeyGridLayout extends Clutter.LayoutManager {
         }
     }
 });
+
+/** The middle of GNOME's suggestion strip, in `page`'s coordinates (above it: negative). */
+function stripMiddle(page) {
+    const keyboard = Main.keyboard?.keyboardActor;
+    const strip = keyboard?._suggestions;
+    if (!strip || !keyboard.contains(page))
+        return -30;
+    const top = page.apply_relative_transform_to_point(keyboard, new Graphene.Point3D({x: 0, y: 0, z: 0})).y;
+    return strip.y + strip.height / 2 - top;
+}
 
 let ext = null;  // the enabled extension, read by the patched methods
 let pendingTag = null;  // the tag of the Key being constructed (Key._init calls _makeKey for its own button)
@@ -378,12 +473,17 @@ function onShiftTap(key) {
 }
 
 // ---- the long-press symbol picker (Android): the first symbol is selected, sliding selects another, releasing
-// types the selected one
+// types the selected one. The number pad's Fn key opens one as a grid (F1 to F12): nothing is selected until the
+// finger reaches it, and releasing elsewhere sends nothing.
 
-let picker = null;  // {actor, cells, strings, selected, key, destroyId}
+let picker = null;  // {actor, cells, strings, keyvals, selected, key, destroyId}
 
 
-function openPicker(key, button, strings, gesture) {
+/**
+ * Opens the picker over `key`: `strings` to type, in a row; or with `keyvals`, keys to press, in rows of
+ * `columns`, labeled with `strings`.
+ */
+function openPicker(key, button, strings, gesture, {keyvals = null, columns = strings.length} = {}) {
     closePicker();
     hidePreview();
     const page = key.get_parent();
@@ -391,37 +491,45 @@ function openPicker(key, button, strings, gesture) {
     const [bw, bh] = button.get_transformed_size();
     // A cell is GNOME's key size (a key as wide as a row is tall), whatever the key width setting
     const cell = page?._nRows ? page.height / page._nRows : bh;
-    const actor = new St.BoxLayout({style_class: 'tkp-picker'});
-    const cells = strings.map(text => {
+    const grid = !!keyvals;
+    const actor = new St.BoxLayout({style_class: 'tkp-picker', orientation: Clutter.Orientation.VERTICAL});
+    let row = null;
+    const cells = strings.map((text, index) => {
+        if (index % columns === 0) {
+            row = new St.BoxLayout();
+            actor.add_child(row);
+        }
         const label = new St.Label({
-            text, style_class: 'tkp-picker-cell',
+            text, style_class: grid ? 'tkp-picker-cell tkp-picker-key' : 'tkp-picker-cell',
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
         });
-        const box = new St.Bin({style_class: 'tkp-picker-item', child: label, width: cell, height: bh});
-        actor.add_child(box);
+        const box = new St.Bin({style_class: 'tkp-picker-item', child: label, width: cell,
+            height: grid ? Math.round(bh * 0.75) : bh});
+        row.add_child(box);
         return box;
     });
     addOverlay(actor);
     const [, width] = actor.get_preferred_width(-1);
     const [, height] = actor.get_preferred_height(-1);
     const monitor = Main.layoutManager.keyboardMonitor ?? Main.layoutManager.primaryMonitor;
-    // The first cell above the key, the others to its right; to its left where the screen ends
-    let x = bx + (bw - cell) / 2;
-    if (x + width > monitor.x + monitor.width)
+    // The first cell above the key, the others to its right; to its left where the screen ends. A grid: centered.
+    let x = grid ? bx + (bw - width) / 2 : bx + (bw - cell) / 2;
+    if (!grid && x + width > monitor.x + monitor.width)
         x = bx + (bw + cell) / 2 - width;
     x = Math.max(monitor.x, Math.min(x, monitor.x + monitor.width - width));
     actor.set_position(Math.round(x), Math.round(Math.max(monitor.y, by - height - 6)));
     Main.layoutManager.uiGroup.set_child_above_sibling(actor, null);
     // The first symbol nearest the key: reversed when the row extends to the left
-    const reversed = x + width / 2 < bx + bw / 2 && strings.length > 1;
+    const reversed = !grid && x + width / 2 < bx + bw / 2 && strings.length > 1;
     if (reversed) {
         for (const box of [...cells].reverse())
-            actor.set_child_above_sibling(box, null);
+            row.set_child_above_sibling(box, null);
     }
     // Sliding to another symbol must not cancel the press (its threshold is restored when the picker closes)
-    picker = {actor, cells, strings, selected: -1, key, gesture, threshold: gesture.get_cancel_threshold()};
+    picker = {actor, cells, strings, keyvals, selected: -1, key, gesture, threshold: gesture.get_cancel_threshold()};
     gesture.set_cancel_threshold(-1);
-    selectCell(0);
+    if (!grid)
+        selectCell(0);
     picker.destroyId = key.connect('destroy', () => closePicker());
     // GNOME 51 gives the rest of the touch to the recognized long press only (not to the key or the stage, and a
     // gesture's per-point callbacks cannot be written in JavaScript), so its point is followed while it lasts
@@ -439,9 +547,9 @@ function openPicker(key, button, strings, gesture) {
             return GLib.SOURCE_REMOVE;
         }
         // The point's latest event (its coordinates getters are not introspectable)
-        const [x] = gesture.get_point_event(0)?.get_coords() ?? [];
-        if (typeof x === 'number')
-            selectCell(cellAt(x));
+        const [px, py] = gesture.get_point_event(0)?.get_coords() ?? [];
+        if (typeof px === 'number')
+            selectCell(grid ? cellUnder(px, py) : cellAt(px));
         return GLib.SOURCE_CONTINUE;
     });
 }
@@ -451,7 +559,7 @@ function selectCell(index) {
         return;
     picker.cells[picker.selected]?.remove_style_pseudo_class('selected');
     picker.selected = index;
-    picker.cells[index].add_style_pseudo_class('selected');
+    picker.cells[index]?.add_style_pseudo_class('selected');
 }
 
 /** The cell under (or nearest to) the finger's x. */
@@ -469,13 +577,31 @@ function cellAt(x) {
     return nearest;
 }
 
-/** Types the selected symbol (the key's own release types nothing: _tkpLongPressed). */
+/** The grid cell under the finger, or -1 (off the picker: nothing is sent). */
+function cellUnder(x, y) {
+    return picker.cells.findIndex(box => {
+        const [left, top] = box.get_transformed_position();
+        const [width, height] = box.get_transformed_size();
+        return x >= left && x < left + width && y >= top && y < top + height;
+    });
+}
+
+/** Types the selected symbol or presses the selected key (the key's own release does nothing: _tkpLongPressed). */
 function commitPicker() {
     if (!picker)
         return;
-    const {key, strings, selected} = picker;
+    const {key, strings, keyvals, selected} = picker;
     closePicker();
-    key.emit('commit', strings[selected]);
+    if (selected < 0)
+        return;
+    if (keyvals) {
+        const controller = keyboardOf(key)?._keyboardController;
+        keyUsedWithSuper(keyvals[selected]);
+        controller?.keyvalPress(keyvals[selected]);
+        controller?.keyvalRelease(keyvals[selected]);
+    } else {
+        key.emit('commit', strings[selected]);
+    }
 }
 
 function closePicker() {
@@ -615,10 +741,16 @@ function transformModel(model, {hints, numpad, extraKeys, multipleSources}) {
             const width = Math.max(...level.rows.map(rowWidth));
             level.rows.forEach((row, index) => {
                 // Sized and spaced by KeyGridLayout, independently of the letter keys
-                const digits = index < 3 ? NUMPAD[index].map(d => ({strings: [d]}))
-                    : [{strings: ['0'], width: 2}, {strings: ['.']}];
-                digits[0].leftOffset = width - rowWidth(row);
-                digits.forEach(key => tag(key, {numpad: true, block: 'numpad'}));
+                // Both sets in the same places: the second steps back over the first
+                const on = NUMPAD_ON[index].map(key => ({...key, strings: key.strings && [...key.strings]}));
+                const off = NUMPAD_OFF[index].map(key => ({...key, strings: key.strings && [...key.strings]}));
+                on[0].leftOffset = width - rowWidth(row);
+                off[0].leftOffset = -rowWidth(on) + on[0].leftOffset;
+                on.forEach(key => tag(key, {numpad: true, numLockOn: true, block: 'numpad'}));
+                off.forEach(key => tag(key, {numpad: true, numLockOn: false, block: 'numpad',
+                    // Held like the arrows (repeated by the app), except Print Screen; Fn opens its picker
+                    holdRepeat: !!key.keyval && key.keyval !== '0xff61', functionKeys: key.action === 'functionKeys'}));
+                const digits = [...on, ...off];
                 row.push(...digits);
             });
         }
@@ -2150,14 +2282,13 @@ function queueContraction(keyboard) {
 
 function addContraction(keyboard) {
     const strip = keyboard._suggestions;
-    const credit = strip?._tkpCredit;
-    if (!credit)
+    if (!strip?._tkpPatched)
         return;
     for (const child of strip.get_children().filter(c => c._tkpContraction))
         child.destroy();
     const word = Main.inputMethod.hasPreedit() ? Main.inputMethod._preeditStr ?? '' : '';
     const contraction = contractionFor(word);
-    const booster = strip.get_children().filter(c => c !== credit && !c._tkpSwipe && c.visible);
+    const booster = strip.get_children().filter(c => !c._tkpSwipe && c.visible);
     if (!contraction || booster.length === 0)
         return;
     const clean = label => (label ?? '').replace(/[\u202a-\u202e]/g, '');
@@ -2172,7 +2303,7 @@ function addContraction(keyboard) {
         keyboard.resetSuggestions();
         keyboard._updateLevelFromHints(true);
     });
-    const remaining = strip.get_children().filter(c => c !== credit && !c._tkpSwipe && c.visible);
+    const remaining = strip.get_children().filter(c => !c._tkpSwipe && c.visible);
     const asWord = CONTRACTION_WORDS.has(word.toLowerCase());
     const sameWord = remaining.find(c => clean(c.label).toLowerCase() === word.toLowerCase());
     if (asWord && sameWord)
@@ -2180,44 +2311,38 @@ function addContraction(keyboard) {
     else if (remaining.length)
         strip.insert_child_below(button, remaining[0]);
     else
-        strip.insert_child_below(button, credit);
+        strip.add_child(button);
     syncSwipeCredit(keyboard);
 }
 
 /**
- * GNOME's suggestion strip, with "Powered by FUTO Swipe" at its right while it is empty and the helper is installed
- * (the model license asks for the notice; it also shows that swipe typing is available).
+ * GNOME's suggestion strip: "Powered by FUTO Swipe" (addStripEnd) shows at its right while it is empty and the helper
+ * is installed (the model license asks for the notice; it also shows that swipe typing is available).
  */
 function ensureSwipeStrip(keyboard) {
     const strip = keyboard._suggestions;
-    if (!strip || strip._tkpCredit)
+    if (!strip || strip._tkpPatched)
         return;
-    const credit = new St.Label({
-        text: 'Powered by FUTO Swipe', style_class: 'tkp-swipe-credit',
-        x_expand: true, x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.START,
-    });
-    strip._tkpCredit = credit;
-    strip.add_child(credit);
+    strip._tkpPatched = true;
     // The swipe's suggestions are cleared and hidden only by the swipe code (any key tap clears them): IBus
     // (Typing Booster) clears and hides the strip whenever its own list changes, which came after a swipe
-    const isSuggestion = child => child !== credit;
     const ours = child => swipeStripOwn || !child._tkpSwipe;
     strip.add = function (word, callback) {
         const button = new St.Button({label: word, style_class: 'tkp-swipe-suggestion'});
         button._tkpSwipe = swipeStripOwn;
         button.connect('clicked', () => callback());
-        this.insert_child_below(button, credit);
+        this.add_child(button);
         if (!button._tkpSwipe)
             queueContraction(keyboard);
         syncSwipeCredit(keyboard);
     };
     strip.clear = function () {
-        for (const child of this.get_children().filter(isSuggestion).filter(ours))
+        for (const child of this.get_children().filter(ours))
             child.destroy();
         syncSwipeCredit(keyboard);
     };
     strip.setVisible = function (visible) {
-        for (const child of this.get_children().filter(isSuggestion).filter(ours))
+        for (const child of this.get_children().filter(ours))
             child.visible = visible;
         syncSwipeCredit(keyboard);
     };
@@ -2226,27 +2351,20 @@ function ensureSwipeStrip(keyboard) {
 
 function syncSwipeCredit(keyboard) {
     const strip = keyboard._suggestions;
-    const credit = strip?._tkpCredit;
-    if (!credit)
-        return;
-    const suggestions = strip.get_children().some(child => child !== credit && child.visible);
-    credit.visible = !suggestions && swipeEnabled();
-    // GNOME centers its suggestions; the credit sits at the right
-    strip.x_align = credit.visible ? Clutter.ActorAlign.FILL : Clutter.ActorAlign.CENTER;
-    strip.x_expand = credit.visible;
+    creditShown = !!strip?._tkpPatched && swipeEnabled() && !strip.get_children().some(child => child.visible);
+    for (const credit of swipeCredits)
+        credit.visible = creditShown;
 }
 
 function removeSwipeStrip(keyboard) {
     const strip = keyboard?._suggestions;
-    if (!strip?._tkpCredit)
+    if (!strip?._tkpPatched)
         return;
-    strip._tkpCredit.destroy();
-    delete strip._tkpCredit;
+    delete strip._tkpPatched;
     delete strip.add;
     delete strip.clear;
     delete strip.setVisible;
-    strip.x_align = Clutter.ActorAlign.CENTER;
-    strip.x_expand = false;
+    syncSwipeCredit(keyboard);
 }
 
 function stopSwipe() {
@@ -2264,6 +2382,7 @@ export default class TouchKeyboardPlus extends Extension {
         this._injections = new InjectionManager();
         this._keyClass = null;
         this._containerClass = null;
+        numLock = this._settings.get_boolean('num-lock');
         this._patchKeyboard();
         this._applyShowMode();
         this._settings.connectObject('changed', (_settings, key) => this._onSettingChanged(key), this);
@@ -2336,6 +2455,8 @@ export default class TouchKeyboardPlus extends Extension {
             const keyboard = Main.keyboard?.keyboardActor;
             if (keyboard)
                 syncSwipeCredit(keyboard);
+        } else if (key === 'num-lock') {
+            syncNumLock();  // the keys are there already: shown or hidden
         } else if (key === 'key-preview' || key === 'key-preview-delay') {
             hidePreview();
         } else if (key === 'key-style') {
@@ -2653,6 +2774,7 @@ export default class TouchKeyboardPlus extends Extension {
                 levelLayout.appendRow();
                 keyboard._addRowKeys(row, levelLayout, keyboard._emojiVisible);
             }
+            addStripEnd(levelLayout, levelLayout.get_children().some(child => child._tkp?.block === 'numpad'));
             layers[level.level] = levelLayout;
             layout.add_child(levelLayout);
             levelLayout.hide();
@@ -2678,8 +2800,12 @@ export default class TouchKeyboardPlus extends Extension {
             }
             if (/^[a-z]$/i.test(params?.commitString ?? '') && !this._tkp?.numpad)
                 this._tkpLetter = params.commitString.toLowerCase();  // swipe typing's keys
-            if (this._tkp?.numpad)
+            if (this._tkp?.numpad) {
                 this.keyButton.add_style_class_name('tkp-numpad-key');
+                numpadKeys.add(this);
+                this.connect('destroy', () => numpadKeys.delete(this));
+                this.visible = this._tkp.numLockOn === numLock;
+            }
             if (params?.commitString === ' ' && !this._tkp?.numpad)
                 attachSpaceCursor(this);  // slide along it to move the cursor
             if (this._tkp?.className)
@@ -2721,11 +2847,18 @@ export default class TouchKeyboardPlus extends Extension {
             }
 
             const longPress = new Clutter.LongPressGesture();
-            longPress.set_long_press_duration_ms(ext?.delay ?? -1);
+            // Fn: its picker opens at once
+            longPress.set_long_press_duration_ms(main && this._tkp?.functionKeys ? 1 : ext?.delay ?? -1);
             longPress.connect('recognize', () => {
                 this.emit('long-press');
                 if (!main)
                     return;
+                if (this._tkp?.functionKeys) {
+                    this._tkpLongPressed = true;
+                    openPicker(this, button, FUNCTION_KEYS.map(k => k.label), longPress,
+                        {keyvals: FUNCTION_KEYS.map(k => k.keyval), columns: 6});
+                    return;
+                }
                 if (this._tkp?.holdRepeat || this._tkp?.physical) {
                     this._tkpLongHeld = true;
                     return;  // a held arrow or extra key: released when the long press ends (releaseHeld)
