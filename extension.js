@@ -65,7 +65,7 @@ const NUMPAD_OFF = [
 ];
 // The Fn key's picker: F1 to F12, two rows of six
 const FUNCTION_KEYS = Array.from({length: 12}, (_, i) => ({label: `F${i + 1}`, keyval: Clutter.KEY_F1 + i}));
-let numLock = true;  // the number pad's Num Lock (the num-lock setting): digits when on, navigation keys when off
+let numLock = false;  // the number pad's Num Lock (the num-lock setting): digits when on, navigation keys when off
 const numpadKeys = new Set();  // the number pad's keys (all levels), shown as Num Lock has it
 const numLockToggles = new Set();  // the switches above the number pad (one per level)
 let creditShown = false;  // "Powered by FUTO Swipe": swipe typing is available and the strip is empty
@@ -76,7 +76,7 @@ function toggleNumLock() {
 }
 
 function syncNumLock() {
-    numLock = ext?._settings.get_boolean('num-lock') ?? true;
+    numLock = ext?._settings.get_boolean('num-lock') ?? false;
     for (const key of numpadKeys)
         key.visible = key._tkp.numLockOn === numLock;
     for (const toggle of numLockToggles)

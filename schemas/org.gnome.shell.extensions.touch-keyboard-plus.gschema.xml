@@ -3,7 +3,7 @@
   <schema id="org.gnome.shell.extensions.touch-keyboard-plus" path="/org/gnome/shell/extensions/touch-keyboard-plus/">
     <key name="long-press-delay" type="i">
       <range min="50" max="1500"/>
-      <default>350</default>
+      <default>250</default>
       <summary>Long-press delay (ms)</summary>
       <description>How long a key must be held before its symbol, accents or delete repeat start.</description>
     </key>
@@ -13,7 +13,7 @@
       <description>Shows a symbol or number in the corner of the letter keys; holding the key types it.</description>
     </key>
     <key name="fill-width" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Fill the width</summary>
       <description>The letter keys spread across the screen beside the other blocks (the number pad, the extra keys: each with its own width and gap). Off: the letter keys have the key width below, and the keyboard is placed by keyboard-position.</description>
     </key>
@@ -38,7 +38,7 @@
       <summary>Where the keyboard sits when fill-width is off</summary>
     </key>
     <key name="num-lock" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Number pad Num Lock</summary>
       <description>The number pad's Num Lock switch, remembered: on, digits; off, navigation keys. Separate from a hardware keyboard's Num Lock.</description>
     </key>
@@ -59,7 +59,7 @@
     </key>
     <key name="numpad-gap" type="i">
       <range min="0" max="200"/>
-      <default>40</default>
+      <default>115</default>
       <summary>Gap between the number pad and the next block towards the letters (% of GNOME's key width)</summary>
     </key>
     <key name="key-style" type="s">
@@ -129,7 +129,7 @@
       <description>touch: GNOME's own behavior, only after touching the screen. tablet: in tablet mode, whenever a text field gets focus, however it was tapped or reached. always: the same, also in laptop mode. Hiding the keyboard lasts until focus moves to another field.</description>
     </key>
     <key name="extra-keys-enabled" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Extra keys</summary>
       <description>A column of Esc, Ctrl, Super and Alt, placed by block-order (to the left of the letters by default). They work like a hardware keyboard's: down while touched, up when lifted, so hold Ctrl and tap C for Ctrl+C; Super tapped alone opens the overview.</description>
     </key>
@@ -138,7 +138,7 @@
         <choice value="landscape"/>
         <choice value="both"/>
       </choices>
-      <default>'landscape'</default>
+      <default>'both'</default>
       <summary>When the extra keys are shown</summary>
       <description>landscape: only in landscape; both: also in portrait.</description>
     </key>
@@ -149,7 +149,7 @@
     </key>
     <key name="extra-keys-gap" type="i">
       <range min="0" max="200"/>
-      <default>40</default>
+      <default>115</default>
       <summary>Gap between the extra keys and the next block towards the letters (% of GNOME's key width)</summary>
     </key>
     <key name="block-order" type="as">
