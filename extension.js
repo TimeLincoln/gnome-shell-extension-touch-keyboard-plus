@@ -14,6 +14,7 @@
 //   KeyboardController.prototype.toggleDelete  Backspace as a real key press (GNOME's is ignored by some terminals)
 //   KeyboardController.prototype.commit / keyvalPress / keyvalRelease  typing into the emoji search while it is open
 //   Keyboard.prototype._setEmojiActive  ends the emoji search when the panels switch
+//   Keyboard.prototype._updateCurrentPageVisible  the emoji panel over the letters only (blocks stay)
 //   Main.keyboard._lastDeviceIsTouchscreen and ._seat (instance fields)
 //                                      when the keyboard is available (the manager's signal handlers are bound
 //                                      to the original _syncEnabled, so it is these it consults that change)
@@ -256,6 +257,25 @@ class KeyGridLayout extends Clutter.LayoutManager {
         return {gnome, parts};
     }
 
+    /** The page has blocks beside the letters (the number pad, the extra keys). */
+    hasBlocks() {
+        return Object.keys(this._extent(this._container).blocks).length > 0;
+    }
+
+    /** The letters' columns, in keys. */
+    lettersColumns() {
+        return this._extent(this._container).letters / 2;  // KeyContainer: 2 grid units per key
+    }
+
+    /** Hides (or shows again) the letters area's keys: the emoji panel takes their place. */
+    setLettersHidden(hidden) {
+        for (const child of this._container.get_children()) {
+            const cell = this._cells.get(child);
+            if (cell && !cell.block)
+                child.visible = !hidden;
+        }
+    }
+
     /** Pixels taken by the blocks beside the letters, with their gaps. */
     _fixedWidth(parts) {
         return parts.reduce((sum, part) => sum + (part.name === 'letters' ? 0 : part.gap + part.columns * part.unit), 0);
@@ -305,6 +325,13 @@ class KeyGridLayout extends Clutter.LayoutManager {
         });
         const byName = Object.fromEntries(parts.map(part => [part.name, part]));
         for (const child of container.get_children()) {
+            if (child === container._tkpEmojiPanel) {  // over the letters, beside the other blocks
+                const childBox = new Clutter.ActorBox();
+                childBox.set_origin(Math.round(x.letters), 0);
+                childBox.set_size(Math.round(extent.letters * letter), box.get_height());
+                child.allocate(childBox);
+                continue;
+            }
             if (child._tkpStripEnd) {
                 // In GNOME's suggestion strip, above the page: ending over the number pad's right edge, else the
                 // page's
@@ -333,6 +360,57 @@ class KeyGridLayout extends Clutter.LayoutManager {
         }
     }
 });
+
+/**
+ * The emoji panel over the letters area only, when the page has a number pad or extra keys: they stay, as the
+ * symbol key leaves them. Moved into the page (allocated by KeyGridLayout) while the panel is shown.
+ */
+function placeEmojiPanel(keyboard) {
+    const page = keyboard._currentPage;
+    const selection = keyboard._emojiSelection;
+    if (!page || !selection)
+        return false;
+    const grid = page.layout_manager instanceof KeyGridLayout ? page.layout_manager : null;
+    if (!grid?.hasBlocks()) {
+        restoreEmojiPanel(keyboard);
+        return false;
+    }
+    if (!keyboard._emojiActive) {
+        restoreEmojiPanel(keyboard);
+        page.visible = true;
+        return true;
+    }
+    for (const other of Object.values(keyboard._layers ?? {})) {
+        if (other !== page && other._tkpEmojiPanel)
+            restoreEmojiPanel(keyboard);
+    }
+    if (selection.get_parent() !== page) {
+        selection.get_parent()?.remove_child(selection);
+        page.add_child(selection);
+        page._tkpEmojiPanel = selection;
+    }
+    grid.setLettersHidden(true);
+    page.visible = true;
+    selection.setRatio(...page.getRatio());
+    return true;
+}
+
+/** The emoji panel back where GNOME keeps it (over the whole keys area), and every page's letters shown. */
+function restoreEmojiPanel(keyboard) {
+    const selection = keyboard?._emojiSelection;
+    const container = keyboard?._aspectContainer;
+    for (const page of Object.values(keyboard?._layers ?? {})) {
+        if (page.layout_manager instanceof KeyGridLayout)
+            page.layout_manager.setLettersHidden(false);
+        delete page._tkpEmojiPanel;
+    }
+    if (selection && container && selection.get_parent() !== container) {
+        selection.get_parent()?.remove_child(selection);
+        container.add_child(selection);
+        if (keyboard._currentPage)
+            selection.setRatio(...keyboard._currentPage.getRatio());
+    }
+}
 
 /** The middle of GNOME's suggestion strip, in `page`'s coordinates (above it: negative). */
 function stripMiddle(page) {
@@ -725,18 +803,84 @@ function tabletLevel(level, multipleSources) {
     return width;
 }
 
+/**
+ * Gboard's tablet symbol pages (?123, and =\\< for more) and its number page (1234), from GNOME's US symbol levels:
+ * the same key widths as the letters (12.5 keys), a key to the other symbol page where the letters have Caps Lock,
+ * and ABC on both sides of the bottom row. Each symbol keeps GNOME's long-press alternatives where it has them.
+ */
+function gboardSymbolLevels(model) {
+    const opt = model.levels.find(level => level.level === 'opt');
+    const more = model.levels.find(level => level.level === 'opt+shift');
+    if (!opt || !more || model.levels.some(level => level.level === 'numbers'))
+        return;
+    const stock = [...opt.rows.flat(), ...more.rows.flat()];
+    const find = test => stock.find(test);
+    const remove = find(k => k.action === 'delete');
+    const enter = find(k => k.keyval === '0xff0d');
+    const space = find(k => isCharacter(k) && k.strings[0] === ' ');
+    if (!remove || !enter || !space)
+        return;
+    const alternatives = new Map();
+    for (const k of stock.filter(isCharacter))
+        alternatives.set(k.strings[0], alternatives.get(k.strings[0]) ?? k.strings);
+    const copy = (k, width) => ({...k, strings: k.strings && [...k.strings], width, leftOffset: 0});
+    const character = (c, width = 1) => ({strings: [...(alternatives.get(c) ?? [c])], width, leftOffset: 0});
+    const toLevel = (label, level, width) => ({action: 'levelSwitch', label, level, width, leftOffset: 0});
+    const arrow = (keyval, iconName) => {
+        const k = {keyval, iconName, width: 1, leftOffset: 0};
+        tag(k, {holdRepeat: true});
+        return k;
+    };
+    // Where the letters have Caps Lock: Gboard switches to the other symbol page there
+    const otherPage = level => ({action: 'levelSwitch', iconName: 'osk-caps-lock-symbolic', level, width: 1.5,
+        leftOffset: 0});
+    const enterKey = width => {
+        const k = copy(enter, width);
+        tag(k, {className: 'tkp-enter-key'});
+        return k;
+    };
+    const bottom = (middle, toggle) => [
+        toLevel('ABC', 'default', 1.5), toggle, ...middle,
+        arrow('0xff51', 'go-previous-symbolic'), arrow('0xff53', 'go-next-symbolic'), toLevel('ABC', 'default', 1),
+    ];
+    const tab = () => ({keyval: '0xff09', label: '\u21e5', width: 1.25, leftOffset: 0});
+    const symbols = (top, middle, third, toggle, other) => [
+        [tab(), ...[...top].map(c => character(c)), copy(remove, 1.25)],
+        [otherPage(other), ...[...middle].map(c => character(c)), enterKey(2)],
+        [toggle, ...[...third].map(c => character(c))],
+        bottom([copy(space, 6.5)], toLevel('1234', 'numbers', 1.5)),
+    ];
+    opt.rows = symbols('1234567890', '@#$_&-+()', '*"\':;!?,./', toLevel('=\\<', 'opt+shift', 2), 'opt+shift');
+    more.rows = symbols('~`|•√π÷×§Δ', '£¢€¥^°={}', '%©®™✓[]<>\\', toLevel('?123', 'opt', 2), 'opt');
+    // The number page: digits as on a phone (1 2 3 at the top), three times as wide, with symbols around them
+    const digit = 13 / 6;  // three digits take what the other keys leave of 12.5
+    const row = (left, digits, right, last) =>
+        [...[...left].map(c => character(c)), ...[...digits].map(c => character(c, digit)),
+            ...[...right].map(c => character(c)), last];
+    const spaceKey = {...copy(space, 1), label: '\u2423'};
+    tag(spaceKey, {className: 'default-key'});  // shaded like the other action keys, as on Gboard
+    model.levels.push({level: 'numbers', mode: 'locked', rows: [
+        row('():', '123', '+-', copy(remove, 1)),
+        row('!?;', '456', '*/', enterKey(1)),
+        row('#$%', '789', '=&', spaceKey),
+        bottom([character(',', digit), character('0', digit), character('.', digit)], toLevel('!?#', 'opt', 1.5)),
+    ]});
+}
+
 /** Changes a stock layout model as the settings ask. */
 function transformModel(model, {hints, numpad, extraKeys, multipleSources}) {
+    gboardSymbolLevels(model);
     for (const level of model.levels) {
-        if (level.level !== 'default' && level.level !== 'shift')
-            continue;
-        tabletLevel(level, multipleSources);
-        if (hints) {
-            level.rows.slice(0, 3).forEach((row, index) => {
-                row.filter(isCharacter).filter(k => k.strings[0] !== ',' && k.strings[0] !== '.')
-                    .forEach((key, position) => addHint(key, HINTS[index][position]));
-            });
+        if (level.level === 'default' || level.level === 'shift') {
+            tabletLevel(level, multipleSources);
+            if (hints) {
+                level.rows.slice(0, 3).forEach((row, index) => {
+                    row.filter(isCharacter).filter(k => k.strings[0] !== ',' && k.strings[0] !== '.')
+                        .forEach((key, position) => addHint(key, HINTS[index][position]));
+                });
+            }
         }
+        // The number pad and the extra keys on every level (the symbols too): only the letters area changes
         if (numpad && level.rows.length === 4) {
             const width = Math.max(...level.rows.map(rowWidth));
             level.rows.forEach((row, index) => {
@@ -909,6 +1053,10 @@ class EmojiSearch {
         if (selection) {
             // The pager's rows span the whole panel: the bottom row is left out
             selection.setRatio = function (nCols, nRows) {
+                // Over the letters only (placeEmojiPanel): as many columns as they have
+                const page = keyboard._currentPage;
+                if (page?._tkpEmojiPanel === this)
+                    nCols = page.layout_manager.lettersColumns();
                 this._emojiPager.setRatio(Math.floor(nCols), Math.floor(nRows) - 1);
                 this._bottomRow.setRatio(nCols, 1);
                 for (const child of [this._pagerBox, this._bottomRow]) {
@@ -2415,6 +2563,7 @@ export default class TouchKeyboardPlus extends Extension {
         this._keyClass = null;
         this._containerClass = null;
         Main.keyboard?.keyboardActor?._aspectContainer?.set_style(null);
+        restoreEmojiPanel(Main.keyboard?.keyboardActor);
         closePicker();
         destroyPreview();
         stopSwipe();
@@ -2503,6 +2652,12 @@ export default class TouchKeyboardPlus extends Extension {
             self._buildLayout(this, groupName, purpose, original);
             ensureEmojiSearch(this);
             ensureSwipeStrip(this);
+        });
+
+        // The emoji panel takes the letters area only: the number pad and the extra keys stay
+        this._injections.overrideMethod(proto, '_updateCurrentPageVisible', original => function () {
+            if (!placeEmojiPanel(this))
+                original.call(this);
         });
 
         // The emoji key (or anything else) switching panels while searching ends the search
@@ -2722,6 +2877,7 @@ export default class TouchKeyboardPlus extends Extension {
         // keyboard serves every field: GNOME's number, phone, email, URL and terminal layouts are not used.
         if (groupName !== 'us') {
             keyboard._tkpLayoutKey = null;
+            restoreEmojiPanel(keyboard);  // not destroyed with our pages
             original.call(keyboard, groupName, purpose);
             return;
         }
@@ -2785,6 +2941,7 @@ export default class TouchKeyboardPlus extends Extension {
         if (swipeEnabled())
             helper().start();  // ready before the first swipe
         keyboard._aspectContainer.add_child(layout);
+        restoreEmojiPanel(keyboard);  // not destroyed with the old pages
         keyboard._currentLayout?.destroy();
         keyboard._currentLayout = layout;
         keyboard._layers = layers;

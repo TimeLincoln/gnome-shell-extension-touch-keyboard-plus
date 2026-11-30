@@ -15,7 +15,9 @@ GNOME's stock keyboard (they still get the long-press delay).
 - **Gboard's tablet layout**, with Gboard's key widths: Tab and Backspace around the top letter row, Caps Lock
   and Enter (in the accent color) around the middle one, Shift on both sides of the bottom one with `,` and `.`
   after `m`, and `?123 emoji space ← → hide` below. Caps Lock latches, and tapping Shift twice also locks
-  capitals; while they are locked, Shift and Caps Lock show in the accent color.
+  capitals; while they are locked, Shift and Caps Lock show in the accent color. `?123` opens Gboard's symbol pages
+  (`=\<` for more) and `1234` its number page (1 2 3 at the top, as on a phone); the number pad and extra keys
+  stay beside them, and beside the emoji panel.
 - **Number pad**, in landscape only (default) or also in portrait, with its own key width and gap. A small Num Lock
   switch above it changes it to a PC keypad's navigation keys: Home, Ins, PgUp, End, Del, PgDn, Print Screen, the
   arrows, and Fn, where you slide to F1–F12 and lift to press it.
