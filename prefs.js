@@ -105,13 +105,23 @@ function blockGroup(settings, prefix, title, subtitle, enabledKey = `${prefix}-e
         ]),
         spinRow(settings, `${prefix}-key-width`, 'Key width', 'Percentage of GNOME\'s key width', 50,
             prefix === 'numpad' ? 200 : 300, 5),
-        spinRow(settings, `${prefix}-gap`, 'Gap',
-            'On the side towards the letters, as a percentage of GNOME\'s key width', 0, 200, 10),
     ];
     for (const row of rows) {
         group.add(row);
         enabled.bind_property('active', row, 'sensitive', GObject.BindingFlags.SYNC_CREATE);
     }
+    // Not used with even spacing (the position setting's automatic mode): the gaps are calculated then
+    const gap = spinRow(settings, `${prefix}-gap`, 'Gap',
+        'On the side towards the letters, as a percentage of GNOME\'s key width; calculated with even spacing',
+        0, 200, 10);
+    group.add(gap);
+    const syncGap = () => {
+        gap.sensitive = settings.get_boolean(enabledKey) && (settings.get_boolean('fill-width') ||
+            settings.get_string('keyboard-position') !== 'even');
+    };
+    for (const key of [enabledKey, 'fill-width', 'keyboard-position'])
+        settings.connect(`changed::${key}`, syncGap);
+    syncGap();
     return group;
 }
 
@@ -271,7 +281,7 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
             20, 60, 1));
         const position = choiceRow(settings, 'keyboard-position', 'Position',
             'Where the keyboard sits when it does not fill the width', [
-                ['center', 'Center'], ['left', 'Left'], ['right', 'Right'],
+                ['even', 'Even spacing (automatic)'], ['center', 'Center'], ['left', 'Left'], ['right', 'Right'],
             ]);
         general.add(position);
         general.add(spinRow(settings, 'key-spacing', 'Space between keys', 'Pixels', 0, 16, 1));

@@ -30,12 +30,14 @@
     </key>
     <key name="keyboard-position" type="s">
       <choices>
+        <choice value="even"/>
         <choice value="center"/>
         <choice value="left"/>
         <choice value="right"/>
       </choices>
-      <default>'center'</default>
+      <default>'even'</default>
       <summary>Where the keyboard sits when fill-width is off</summary>
+      <description>even: centered, the width left beside the keys split evenly between the screen's edges and the gaps between the blocks (the gap settings are not used); center, left, right: placed there, with the gap settings.</description>
     </key>
     <key name="num-lock" type="b">
       <default>false</default>

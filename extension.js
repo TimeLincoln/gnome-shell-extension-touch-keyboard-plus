@@ -271,7 +271,7 @@ class KeyGridLayout extends Clutter.LayoutManager {
      * The blocks in order, each with its pixels per grid unit and gap: [{name, start, columns, unit, gap}], the
      * letters as {name: 'letters'}; and GNOME's pixels per grid unit (from the height).
      */
-    _parts(extent, height) {
+    _parts(extent, height, evenGap = this._evenGap) {
         const gnome = height / extent.rows;
         const settings = ext?._settings;
         const parts = [];
@@ -286,7 +286,8 @@ class KeyGridLayout extends Clutter.LayoutManager {
             parts.push({
                 name, start: block.start, columns: block.end - block.start,
                 unit: gnome * (settings?.get_int(BLOCKS[name].width) ?? 100) / 100,
-                gap: gnome * 2 * (settings?.get_int(BLOCKS[name].gap) ?? 40) / 100,  // in keys: 2 grid units each
+                // In keys: 2 grid units each. Even spacing (evenLayout) sets one gap for all blocks.
+                gap: evenGap ?? gnome * 2 * (settings?.get_int(BLOCKS[name].gap) ?? 40) / 100,
             });
         }
         return {gnome, parts};
@@ -317,6 +318,39 @@ class KeyGridLayout extends Clutter.LayoutManager {
     }
 
     /** The page's width for its height, with letter keys at `percent` of GNOME's key width. */
+    /**
+     * Even spacing: the width left beside the keys split so that the screen's edges and the gaps between the blocks
+     * look the same, measured between the keys as drawn (each is inset by `padding`, its container's). The gap
+     * settings are not used. Sets the gap used from now on (or clears it, given no total width) and returns
+     * {width, edge}: the keys' width with the gaps, and the space left at each side; or null.
+     */
+    evenLayout(height, percent, totalWidth, padding) {
+        const previous = this._evenGap ?? null;
+        this._evenGap = null;
+        const extent = this._extent(this._container);
+        if (!extent.rows || !totalWidth) {
+            if (previous !== null)
+                this.layout_changed();
+            return null;
+        }
+        const {gnome, parts} = this._parts(extent, height, null);
+        const blocks = parts.filter(part => part.name !== 'letters');
+        const content = extent.letters * gnome * percent / 100 +
+            blocks.reduce((sum, part) => sum + part.columns * part.unit, 0);
+        const spaces = parts.length + 1;  // the edges and the gaps
+        const free = totalWidth - content;
+        // Seen between key faces: an edge is edge + padding, a gap is gap + 2 × padding
+        const seen = (free + 2 * padding * parts.length) / spaces;
+        const gap = Math.max(0, seen - 2 * padding);
+        const width = content + blocks.length * gap;
+        if (width > totalWidth)
+            return null;
+        this._evenGap = gap;
+        if (Math.abs(gap - (previous ?? -1)) > 0.5)
+            this.layout_changed();
+        return {width, edge: (totalWidth - width) / 2};
+    }
+
     widthFor(height, percent) {
         const extent = this._extent(this._container);
         if (!extent.rows)
@@ -391,6 +425,7 @@ class KeyGridLayout extends Clutter.LayoutManager {
             const childBox = new Clutter.ActorBox();
             childBox.set_origin(x1, y1);
             childBox.set_size(Math.round(right) - x1, Math.round((cell.top - extent.first + cell.height) * height) - y1);
+            child._tkpBottomRow = cell.top + cell.height >= extent.first + extent.rows;  // KeyButton: reaches below
             child.allocate(childBox);
         }
     }
@@ -473,15 +508,20 @@ const BOTTOM_MARGIN = 12;  // logical pixels below the keys (scaled with the dis
  * container (half the space between two keys), so that neighbors meet halfway.
  */
 const KeyButton = GObject.registerClass(class TkpKeyButton extends St.Button {
-    /** The button's box with its container's padding around it, in its own coordinates. */
+    /**
+     * The button's box with its container's padding around it, in its own coordinates; in the bottom row, the
+     * margin below the keys too (a thumb hitting low, the space bar most of all).
+     */
     _reach() {
         const box = this.get_allocation_box();
         const container = this.get_parent();
         const node = container?.get_theme_node ? container.get_theme_node() : null;
         const pad = side => node ? node.get_padding(side) : 0;
+        const below = container?._tkpBottomRow
+            ? BOTTOM_MARGIN * St.ThemeContext.get_for_stage(global.stage).scale_factor : 0;
         return new Clutter.ActorBox({
             x1: -pad(St.Side.LEFT), y1: -pad(St.Side.TOP),
-            x2: box.get_width() + pad(St.Side.RIGHT), y2: box.get_height() + pad(St.Side.BOTTOM),
+            x2: box.get_width() + pad(St.Side.RIGHT), y2: box.get_height() + pad(St.Side.BOTTOM) + below,
         });
     }
 
@@ -3008,7 +3048,16 @@ export default class TouchKeyboardPlus extends Extension {
             (keyboard._tkpSearch?.stripHeight ?? 0);
         const keysHeight = Math.max(1, keyboard.height - barHeight);
         let width = monitor.width;  // fill: the letters take what the number pad and its gap leave
-        if (!this._settings.get_boolean('fill-width')) {
+        const position = this._settings.get_string('keyboard-position');
+        const grid = page.layout_manager instanceof KeyGridLayout ? page.layout_manager : null;
+        const fill = this._settings.get_boolean('fill-width');
+        const even = !fill && position === 'even' && grid
+            ? grid.evenLayout(keysHeight, this._settings.get_int('key-width'), monitor.width,
+                this._settings.get_int('key-spacing') / 2)
+            : grid?.evenLayout(0, 0, 0, 0);  // the gap settings again
+        if (even) {
+            width = even.width;
+        } else if (!fill) {
             const percent = this._settings.get_int('key-width');
             const [columns, rows] = page.getRatio();
             const natural = page.layout_manager instanceof KeyGridLayout
@@ -3016,7 +3065,6 @@ export default class TouchKeyboardPlus extends Extension {
             width = Math.min(monitor.width, natural);
         }
         const spare = monitor.width - width;
-        const position = this._settings.get_string('keyboard-position');
         const left = position === 'right' ? spare : position === 'left' ? 0 : spare / 2;
         // As inline style: St sets an actor's margins from its style whenever the style is recalculated (a key
         // press can cause that), so margins set directly were reset to 0 and the keys went full width. Below the
@@ -3241,6 +3289,15 @@ export default class TouchKeyboardPlus extends Extension {
             } finally {
                 pendingTag = null;
             }
+            // A long press only on keys that do something with it: symbols or accents to pick, an action
+            // (Backspace repeating, Shift, Caps Lock), a held key (the arrows), Fn. On the others (space, Enter,
+            // Tab, a digit without alternatives) a recognized long press only cancels the tap: a tap held a little
+            // longer than the delay typed nothing.
+            if (this._tkpLongPress && !(extendedKeys?.length > 0 || params?.hasAction || this._tkp?.holdRepeat ||
+                    this._tkp?.functionKeys)) {
+                this.keyButton.remove_action(this._tkpLongPress);
+                this._tkpLongPress = null;
+            }
             if (/^[a-z]$/i.test(params?.commitString ?? '') && !this._tkp?.numpad)
                 this._tkpLetter = params.commitString.toLowerCase();  // swipe typing's keys
             if (this._tkp?.numpad) {
@@ -3387,8 +3444,11 @@ export default class TouchKeyboardPlus extends Extension {
             // capitals (a double tap or Caps Lock does); it is a tap however long it is held. Except in HTPC
             // mode, where holding Shift with the mouse locks capitals (GNOME's own long press on Shift).
             const shiftLongPress = !!ext?._settings.get_boolean('htpc-mode');
-            if (!(main && (this._tkp?.physical || (icon === 'osk-shift-symbolic' && !shiftLongPress))))
+            if (!(main && (this._tkp?.physical || (icon === 'osk-shift-symbolic' && !shiftLongPress)))) {
                 button.add_action(longPress);
+                if (main)
+                    this._tkpLongPress = longPress;  // taken off again by _init if the key has no use for it
+            }
 
             if (main) {
                 button.connect('notify::pressed', () => {

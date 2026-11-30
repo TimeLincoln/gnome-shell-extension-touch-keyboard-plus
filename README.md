@@ -38,9 +38,11 @@ GNOME's stock keyboard (they still get the long-press delay).
   or any other way), the keyboard stays open; typing starts the overview's search. The hide key still hides it.
 - **Arrangement**: the order of the letters, the number pad and the extra keys, left to right (by default: extra
   keys, letters, number pad), set with up and down buttons in the preferences.
-- **Size**: the letter keys have a key width as a percentage of GNOME's, placed left, center or right (default:
-  GNOME's width, centered), or fill the width beside the other blocks; height for landscape and portrait; space
-  between keys.
+- **Size**: the letter keys have a key width as a percentage of GNOME's (default: GNOME's width), or fill the width
+  beside the other blocks; height for landscape and portrait; space between keys. Not filling the width, the
+  keyboard is placed with even spacing (default: the width left over is split so the screen's edges and the gaps
+  between the letters, number pad and extra keys all look the same, on any screen and in either orientation), or
+  centered, left or right with the gaps set in the preferences.
 - **Look**: filled keys, borders only, or labels only (no border or background), and an Android-style bubble
   showing the key being pressed.
 - **Emoji search**, as on Gboard. While searching, the letter keys type into
