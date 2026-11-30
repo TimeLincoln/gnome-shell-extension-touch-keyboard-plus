@@ -2719,6 +2719,9 @@ export default class TouchKeyboardPlus extends Extension {
                  (self._settings.get_boolean('extra-keys-enabled') &&
                   self._settings.get_string('extra-keys-orientation') === 'landscape')))
                 this._updateKeys();
+            // The keys' own minimum: a height set earlier is reported as the minimum too (Clutter fixes both), so
+            // it is unset first, or the keyboard could grow but never shrink again
+            this.height = -1;
             const [minHeight] = this.get_preferred_height(-1);
             const percent = monitor.width > monitor.height
                 ? self._settings.get_int('height-landscape') : self._settings.get_int('height-portrait');

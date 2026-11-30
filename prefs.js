@@ -262,9 +262,9 @@ export default class TouchKeyboardPlusPreferences extends ExtensionPreferences {
                 ['always', 'Always, also in laptop mode'],
             ]));
         general.add(spinRow(settings, 'height-landscape', 'Height in landscape', 'Percentage of the screen height',
-            15, 60, 1));
+            20, 60, 1));
         general.add(spinRow(settings, 'height-portrait', 'Height in portrait', 'Percentage of the screen height',
-            15, 60, 1));
+            20, 60, 1));
         const position = choiceRow(settings, 'keyboard-position', 'Position',
             'Where the keyboard sits when it does not fill the width', [
                 ['center', 'Center'], ['left', 'Left'], ['right', 'Right'],
