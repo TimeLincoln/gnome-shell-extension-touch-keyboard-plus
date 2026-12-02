@@ -138,11 +138,13 @@ To update: install the newer release's zip (or `git pull`, pack and install agai
 ## Swipe typing
 
 extensions.gnome.org does not accept extensions with compiled code, and the swipe decoder is C++, so it is a
-separate download: get `touch-keyboard-plus-swipe-x86_64` from the
-[helper's releases](https://github.com/TimeLincoln/touch-keyboard-plus-swipe/releases) and run
+separate download: get the file for your processor from the
+[helper's releases](https://github.com/TimeLincoln/touch-keyboard-plus-swipe/releases)
+(`touch-keyboard-plus-swipe-x86_64` for most PCs, `touch-keyboard-plus-swipe-aarch64` for 64-bit ARM devices;
+`uname -m` prints which one you have) and run
 
 ```bash
-install -Dm755 touch-keyboard-plus-swipe-x86_64 ~/.local/share/touch-keyboard-plus/touch-keyboard-plus-swipe
+install -Dm755 touch-keyboard-plus-swipe-$(uname -m) ~/.local/share/touch-keyboard-plus/touch-keyboard-plus-swipe
 ```
 
 The extension notices it within seconds (no log out needed): "Powered by FUTO Swipe" appears above the keys, and
