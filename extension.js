@@ -124,6 +124,7 @@ function addStripEnd(page, numpad) {
 const EXTRA_KEYS = [['0xff1b', 'Esc'], ['0xffe3', 'Ctrl'], ['0xffeb', 'Super'], ['0xffe9', 'Alt']];
 const MODIFIER_KEYVALS = new Set([0xffe3, 0xffeb, 0xffe9]);
 const heldModifiers = new Set();  // extra keys' Ctrl, Super, Alt that are down: other keys then send key presses
+const searchKeysTaken = new Set();  // keys pressed into the emoji search: their release is not sent either
 
 /** An extra key goes down (touched) or up (lifted), as on a hardware keyboard. */
 function pressExtraKey(keyboard, keyval, down) {
@@ -1149,13 +1150,339 @@ function withEmojiPresentation(emoji) {
     return emoji.endsWith('\uFE0F') ? emoji : `${emoji}\uFE0F`;
 }
 
-/** The search bar's label: GNOME's symbolic search icon (not the 🔍 emoji), then "Search emoji". */
+/** The search bar's hint, "Search emoji" (no icon, as on Gboard's tablets). */
 function searchBarContent() {
-    const box = new St.BoxLayout({style_class: 'tkp-emoji-search-bar-content', x_align: Clutter.ActorAlign.START});
-    box.add_child(new St.Icon({icon_name: 'edit-find-symbolic', style_class: 'tkp-emoji-search-icon',
-        y_align: Clutter.ActorAlign.CENTER}));
-    box.add_child(new St.Label({text: 'Search emoji', y_align: Clutter.ActorAlign.CENTER}));
-    return box;
+    return new St.Label({text: 'Search emoji', style_class: 'tkp-emoji-search-bar-content',
+        x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.CENTER});
+}
+
+/** A scroll view's adjustment along one axis. */
+function scrollAdjustment(scroll, vertical) {
+    if (vertical)
+        return scroll.vadjustment ?? scroll.vscroll?.adjustment ?? scroll.get_vscroll_bar?.()?.get_adjustment?.() ?? null;
+    return scroll.hadjustment ?? scroll.hscroll?.adjustment ?? scroll.get_hscroll_bar?.()?.get_adjustment?.() ?? null;
+}
+
+/**
+ * Touch scrolling with momentum: a drag along the axis scrolls, and lifting the finger while moving lets it glide on
+ * and slow down smoothly, as on a phone. Once the drag is
+ * recognized it takes the touch, so the button under the finger is not pressed. Returns {stop}, which ends a glide
+ * (also on destroy).
+ */
+const GLIDE_SAMPLE_US = 100000;  // the finger's speed at lift: over its last 100 ms of movement
+const GLIDE_REST_US = 60000;  // the finger still this long before lifting: no glide
+const GLIDE_TIME_CONSTANT_MS = 325;  // the glide slows exponentially, as Android and iOS lists do
+const GLIDE_MIN_SPEED = 0.1;  // pixels per millisecond: slower flicks do not glide
+
+function addTouchPan(scroll, vertical, onStart = null) {
+    // St's own touch drag (GNOME 51) scrolls without any glide and wins over this one: it is turned off
+    if ('enable_touch_scrolling' in scroll)
+        scroll.enable_touch_scrolling = false;
+    const pan = new Clutter.PanGesture({pan_axis: vertical ? Clutter.PanAxis.Y : Clutter.PanAxis.X});
+    let start = 0, samples = [], source = 0, active = false;
+    const range = adjustment => [adjustment.lower, Math.max(adjustment.lower, adjustment.upper - adjustment.page_size)];
+    const stop = () => {
+        if (source)
+            GLib.source_remove(source);
+        source = 0;
+    };
+    const delta = () => {
+        const d = pan.get_accumulated_delta();
+        return vertical ? d?.get_y?.() ?? d?.y ?? 0 : d?.get_x?.() ?? d?.x ?? 0;
+    };
+    /** The scroll speed at lift (pixels per millisecond, in scroll direction), from the last samples. */
+    const liftSpeed = () => {
+        const now = GLib.get_monotonic_time();
+        const last = samples.at(-1);
+        if (!last || now - last.time > GLIDE_REST_US)
+            return 0;
+        const first = samples.find(sample => last.time - sample.time <= GLIDE_SAMPLE_US) ?? last;
+        const dt = (last.time - first.time) / 1000;
+        return dt > 0 ? -(last.d - first.d) / dt : 0;
+    };
+    const glide = speed => {
+        if (Math.abs(speed) < GLIDE_MIN_SPEED)
+            return;
+        const adjustment = scrollAdjustment(scroll, vertical);
+        if (!adjustment)
+            return;
+        // Position along v0·τ·(1 − e^(−t/τ)): the distance a phone's list covers for the same flick
+        const from = adjustment.value;
+        const began = GLib.get_monotonic_time();
+        source = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 8, () => {
+            const t = (GLib.get_monotonic_time() - began) / 1000;
+            const [min, max] = range(adjustment);
+            const value = Math.clamp(from + speed * GLIDE_TIME_CONSTANT_MS * (1 - Math.exp(-t / GLIDE_TIME_CONSTANT_MS)),
+                min, max);
+            adjustment.value = value;
+            const remaining = Math.abs(speed) * Math.exp(-t / GLIDE_TIME_CONSTANT_MS);
+            if (remaining < 0.01 || value === min || value === max) {
+                source = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            return GLib.SOURCE_CONTINUE;
+        });
+    };
+    const end = () => {
+        if (!active)
+            return;
+        active = false;
+        const speed = liftSpeed();
+        samples = [];
+        glide(speed);
+    };
+    pan.connect('recognize', () => {
+        stop();
+        active = true;
+        start = scrollAdjustment(scroll, vertical)?.value ?? 0;
+        samples = [{time: GLib.get_monotonic_time(), d: delta()}];
+        onStart?.();
+    });
+    pan.connect('pan-update', () => {
+        const adjustment = scrollAdjustment(scroll, vertical);
+        if (!adjustment)
+            return;
+        const d = delta();
+        const [min, max] = range(adjustment);
+        adjustment.value = Math.clamp(start - d, min, max);
+        const time = GLib.get_monotonic_time();
+        samples.push({time, d});
+        while (samples.length > 2 && time - samples[0].time > 2 * GLIDE_SAMPLE_US)
+            samples.shift();
+    });
+    // However the gesture ends: its end signal, else its state leaving "recognizing"
+    pan.connect('end', end);
+    pan.connect('notify::state', () => {
+        const recognizing = Clutter.GestureState?.RECOGNIZING;
+        if (recognizing !== undefined && pan.state !== recognizing)
+            end();
+    });
+    scroll.add_action(pan);
+    // A touch while it glides stops the glide (as on a phone)
+    scroll.connect('captured-event', (_actor, event) => {
+        const type = event.type();
+        if (source && (type === Clutter.EventType.TOUCH_BEGIN || type === Clutter.EventType.BUTTON_PRESS))
+            stop();
+        return Clutter.EVENT_PROPAGATE;
+    });
+    scroll.connect('destroy', stop);
+    return {stop};
+}
+
+// GNOME's emoji sections (named by their first emoji) as Gboard names them, with a symbolic icon
+const EMOJI_CATEGORIES = new Map([
+    ['grinning face', {name: 'Smileys & Emotions', icon: 'face-smile-symbolic'}],
+    ['selfie', {name: 'People', icon: 'emoji-people-symbolic'}],
+    ['monkey face', {name: 'Animals & Nature', icon: 'emoji-nature-symbolic'}],
+    ['grapes', {name: 'Food & Drink', icon: 'emoji-food-symbolic'}],
+    ['globe showing Europe-Africa', {name: 'Travel & Places', icon: 'emoji-travel-symbolic'}],
+    ['jack-o-lantern', {name: 'Activities & Events', icon: 'emoji-activities-symbolic'}],
+    ['muted speaker', {name: 'Objects', icon: 'emoji-objects-symbolic'}],
+    ['ATM sign', {name: 'Symbols', icon: 'emoji-symbols-symbolic'}],
+    ['chequered flag', {name: 'Flags', icon: 'emoji-flags-symbolic'}],
+]);
+const EMOJI_RECENTS = {name: 'Recents', icon: 'emoji-recent-symbolic'};
+
+function emojiCategory(section) {
+    return section?.first ? EMOJI_CATEGORIES.get(section.first) ?? {name: '', icon: 'face-smile-symbolic'}
+        : EMOJI_RECENTS;
+}
+
+/**
+ * The emoji as one scrolling grid with a title for each category, as on Gboard (GNOME's panel pages sideways).
+ * Rows are only filled with keys while they are near the view: there are some 1,800 emoji.
+ */
+class EmojiScroller {
+    constructor(selection, onSection) {
+        this._selection = selection;
+        this._onSection = onSection;
+        // GNOME's Key is not exported: the bottom row's buttons are made from it
+        this._Key = selection._sections.find(section => section.button)?.button.constructor;
+        this._nCols = 0;
+        this._width = 0;
+        this._items = [];
+        this._headers = new Map();
+        this._current = null;
+        this._jumping = null;
+        this._box = new St.BoxLayout({style_class: 'tkp-emoji-scroller', orientation: Clutter.Orientation.VERTICAL, x_expand: true});
+        this.actor = new St.ScrollView({
+            x_expand: true, y_expand: true,
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            overlay_scrollbars: true,
+            child: this._box,
+        });
+        this._pan = addTouchPan(this.actor, true, () => {
+            this._jumping = null;
+        });
+        this.actor.connectObject('notify::allocation', () => this._onAllocation(), this);
+        this._watchAdjustment();
+    }
+
+    _adjustment() {
+        return scrollAdjustment(this.actor, true);
+    }
+
+    _watchAdjustment() {
+        const adjustment = this._adjustment();
+        if (!adjustment || this._watched === adjustment)
+            return;
+        this._watched = adjustment;
+        adjustment.connectObject('notify::value', () => this._update(), 'changed', () => this._update(), this);
+    }
+
+    /** The grid's columns (its rows are sized from their width, see _applySizes). */
+    setRatio(nCols) {
+        nCols = Math.max(1, nCols);
+        if (nCols !== this._nCols) {
+            this._nCols = nCols;
+            this.rebuild();
+        }
+    }
+
+    /** Every category's title and rows again (the recents changed, or the columns). Scrolls back to the top. */
+    rebuild() {
+        for (const item of this._items)
+            this._empty(item);
+        this._box.destroy_all_children();
+        this._items = [];
+        this._headers = new Map();
+        this._current = null;
+        if (!this._nCols)
+            return;
+        for (const section of this._selection._sections) {
+            if (!section.keys?.length)
+                continue;
+            const header = new St.Label({style_class: 'tkp-emoji-section', text: emojiCategory(section).name,
+                y_align: Clutter.ActorAlign.END});
+            this._box.add_child(header);
+            const item = {actor: header, section, header: true, top: 0, height: 0};
+            this._items.push(item);
+            this._headers.set(section, item);
+            for (let i = 0; i < section.keys.length; i += this._nCols) {
+                const row = new St.Widget({
+                    style_class: 'emoji-page', x_expand: true,
+                    layout_manager: new Clutter.GridLayout({orientation: Clutter.Orientation.HORIZONTAL,
+                        column_homogeneous: true, row_homogeneous: true}),
+                });
+                // Every row has all the columns, so the keys of a short last row are as wide as the others
+                row.layout_manager.attach(new Clutter.Actor(), 0, 0, this._nCols, 1);
+                this._box.add_child(row);
+                this._items.push({actor: row, section, keys: section.keys.slice(i, i + this._nCols), cells: null,
+                    top: 0, height: 0});
+            }
+        }
+        this._applySizes();
+        const adjustment = this._adjustment();
+        if (adjustment)
+            adjustment.value = adjustment.lower;
+    }
+
+    _onAllocation() {
+        this._watchAdjustment();
+        // The width given to the grid, never its preferred size: a scroll view prefers its content's height, so
+        // sizing rows from that grew them without end (rows thousands of pixels tall)
+        const width = this.actor.allocation.get_width();
+        if (width > 0 && width !== this._width) {
+            this._width = width;
+            this._applySizes();
+        }
+    }
+
+    /** Each row about two thirds as high as a column is wide, as on Gboard; a category title under half that. */
+    _applySizes() {
+        if (!this._width || !this._nCols || !this._items.length)
+            return;
+        const rowHeight = Math.round(this._width / this._nCols * 0.62);
+        const headerHeight = Math.round(rowHeight * 0.4);
+        let top = 0;
+        for (const item of this._items) {
+            item.height = item.header ? headerHeight : rowHeight;
+            item.top = top;
+            item.actor.set_height(item.height);
+            top += item.height;
+        }
+        this._update();
+    }
+
+    _fill(item) {
+        item.cells = [];
+        const layout = item.actor.layout_manager;
+        item.keys.forEach((modelKey, column) => {
+            const key = new this._Key({commitString: modelKey.label}, modelKey.variants);
+            key.connect('commit', (_actor, str) => this._selection.emit('emoji-selected', str));
+            layout.attach(key, column, 0, 1, 1);
+            item.cells.push(key);
+        });
+    }
+
+    _empty(item) {
+        for (const key of item.cells ?? [])
+            key.destroy();
+        item.cells = null;
+    }
+
+    /** Keys for the rows near the view, none for the far ones; and the category at the top of the view. */
+    _update() {
+        const adjustment = this._adjustment();
+        if (!adjustment || !this._items.length || !this._Key)
+            return;
+        const view = adjustment.page_size || this.actor.allocation.get_height();
+        const value = adjustment.value;
+        let current = null;
+        for (const item of this._items) {
+            if (item.header) {
+                if (item.top <= value + item.height * 0.5 || !current)
+                    current = item.section;
+                continue;
+            }
+            const bottom = item.top + item.height;
+            if (!item.cells && bottom > value - view && item.top < value + 2 * view)
+                this._fill(item);
+            else if (item.cells && (bottom < value - 3 * view || item.top > value + 4 * view))
+                this._empty(item);
+        }
+        if (this._jumping || current === this._current)
+            return;
+        this._current = current;
+        this._onSection(current);
+    }
+
+    /** A category's tab: scrolls so that its title is at the top (as far as the end of the list allows). */
+    jumpTo(section) {
+        const header = this._headers.get(section);
+        const adjustment = this._adjustment();
+        if (!header || !adjustment)
+            return;
+        this._pan.stop();
+        this._jumping = section;
+        this._current = section;
+        this._onSection(section);
+        const target = Math.clamp(header.top, adjustment.lower, Math.max(adjustment.lower,
+            adjustment.upper - adjustment.page_size));
+        const done = () => {
+            if (this._jumping === section)
+                this._jumping = null;
+            this._update();
+        };
+        if (adjustment.ease) {
+            adjustment.ease(target, {duration: 300, mode: Clutter.AnimationMode.EASE_OUT_QUAD, onComplete: done});
+        } else {
+            adjustment.value = target;
+            done();
+        }
+    }
+
+    destroy() {
+        this._pan.stop();
+        this._watched?.disconnectObject(this);
+        this._watched = null;
+        this.actor.disconnectObject(this);
+        this._items = [];
+        this.actor.destroy();
+        this.actor = null;
+        this._box = null;
+    }
 }
 
 /** The search bar on a keyboard's emoji panel, and the search strip shown above the letter keys while searching. */
@@ -1165,48 +1492,94 @@ class EmojiSearch {
         this.active = false;
         this._query = '';
 
-        // Gboard's layout: a top bar with back (to the letters), the search bar, a tab per category and hide;
-        // GNOME's bottom row of keys is not shown, and the emoji grid takes its row
+        // Gboard's tablet layout: a rail (the emoji mode, ABC back to the letters, hide), a column with back, the
+        // search bar and the categories, and the grid with its section title beside them. GNOME's bottom row of
+        // keys is not shown, and the panel takes its row.
         const selection = keyboard._emojiSelection;
-        this._topBar = new St.BoxLayout({style_class: 'tkp-emoji-topbar', x_expand: true});
-        const toLetters = new St.Button({
+        const toLetters = () => selection?.emit('toggle');
+        const hideKeyboard = () => {
+            closeAsked(keyboard);
+            selection?.emit('close-request');
+        };
+
+        this._rail = new St.BoxLayout({style_class: 'tkp-emoji-rail', orientation: Clutter.Orientation.VERTICAL, y_expand: true});
+        const mode = new St.Button({
+            style_class: 'tkp-emoji-rail-button tkp-emoji-rail-current', can_focus: false, reactive: false,
+            child: new St.Icon({icon_name: 'osk-emoji-picker-symbolic', style_class: 'tkp-emoji-rail-icon'}),
+        });
+        const abc = new St.Button({style_class: 'tkp-emoji-rail-button', label: 'ABC', can_focus: false});
+        abc.connect('clicked', toLetters);
+        const hide = new St.Button({
+            style_class: 'tkp-emoji-rail-button', can_focus: false,
+            child: new St.Icon({icon_name: 'osk-hide-symbolic', style_class: 'tkp-emoji-rail-icon'}),
+        });
+        hide.connect('clicked', hideKeyboard);
+        this._rail.add_child(mode);
+        this._rail.add_child(new St.Widget({y_expand: true}));
+        this._rail.add_child(abc);
+        this._rail.add_child(hide);
+
+        this._head = new St.BoxLayout({style_class: 'tkp-emoji-head'});
+        const lettersButton = new St.Button({
             style_class: 'tkp-emoji-topbar-button', can_focus: false,
             child: new St.Icon({icon_name: 'go-previous-symbolic'}),
         });
-        toLetters.connect('clicked', () => selection?.emit('toggle'));
+        lettersButton.connect('clicked', toLetters);
         this._bar = new St.Button({
-            style_class: 'tkp-emoji-search-bar', can_focus: false,
+            style_class: 'tkp-emoji-search-bar', can_focus: false, x_expand: true,
             child: searchBarContent(),
         });
         this._barClickedId = this._bar.connect('clicked', () => this.enter());
-        this._tabs = new St.BoxLayout({style_class: 'tkp-emoji-tabs', x_expand: true});
-        const hide = new St.Button({
-            style_class: 'tkp-emoji-topbar-button', can_focus: false,
-            child: new St.Icon({icon_name: 'osk-hide-symbolic'}),
+        this._head.add_child(lettersButton);
+        this._head.add_child(this._bar);
+
+        this._tabs = new St.BoxLayout({style_class: 'tkp-emoji-categories', orientation: Clutter.Orientation.VERTICAL, x_expand: true});
+        this._tabScroll = new St.ScrollView({
+            y_expand: true,
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            overlay_scrollbars: true,
+            child: this._tabs,
         });
-        hide.connect('clicked', () => {
-            closeAsked(keyboard);
-            selection?.emit('close-request');
-        });
-        this._topBar.add_child(toLetters);
-        this._topBar.add_child(this._bar);
-        this._topBar.add_child(this._tabs);
-        this._topBar.add_child(hide);
-        selection?._pagerBox?.insert_child_at_index(this._topBar, 0);
+        addTouchPan(this._tabScroll, true);
+        this._side = new St.BoxLayout({style_class: 'tkp-emoji-side', orientation: Clutter.Orientation.VERTICAL});
+        this._side.add_child(this._head);
+        this._side.add_child(this._tabScroll);
+
+        this._content = new St.BoxLayout({style_class: 'tkp-emoji-content', orientation: Clutter.Orientation.VERTICAL});
+        this._bodyLayout = new Clutter.GridLayout({orientation: Clutter.Orientation.HORIZONTAL,
+            column_homogeneous: true});
+        this._body = new St.Widget({style_class: 'tkp-emoji-body', layout_manager: this._bodyLayout,
+            x_expand: true, y_expand: true});
         if (selection) {
+            // GNOME's paged grid stays (hidden, never paged: the scrolling grid replaces it)
+            const {_pagerBox: box, _emojiPager: pager, _pageIndicator: indicator} = selection;
+            pager.hide();
+            indicator.hide();
+            pager.setCurrentPage = () => {};
+            this._scroller = new EmojiScroller(selection, current => this._markTab(current));
+            this._content.add_child(this._scroller.actor);
+            box.insert_child_at_index(this._body, 0);
+
+            const search = this;
             // The pager's rows span the whole panel: the bottom row is left out
             selection.setRatio = function (nCols, nRows) {
                 // Over the letters only (placeEmojiPanel): as many columns as they have
                 const page = keyboard._currentPage;
                 if (page?._tkpEmojiPanel === this)
                     nCols = page.layout_manager.lettersColumns();
-                this._emojiPager.setRatio(Math.floor(nCols), Math.floor(nRows) - 1);
+                nCols = Math.floor(nCols);
+                nRows = Math.floor(nRows);
+                const side = search._sideColumns(nCols);
+                this._emojiPager.setRatio(Math.max(1, nCols - side), nRows - 1);
+                search._scroller.setRatio(Math.max(1, nCols - side));
                 this._bottomRow.setRatio(nCols, 1);
                 for (const child of [this._pagerBox, this._bottomRow]) {
                     if (child.get_parent())
                         this.remove_child(child);
                 }
-                this._gridLayout.attach(this._pagerBox, 0, 0, 1, Math.floor(nRows));
+                this._gridLayout.attach(this._pagerBox, 0, 0, 1, nRows);
+                search._layoutBody(nCols, side);
             };
             const ratio = keyboard._currentPage?.getRatio();
             if (ratio)
@@ -1220,7 +1593,10 @@ class EmojiSearch {
             child: new St.Icon({icon_name: 'go-previous-symbolic'}),
         });
         back.connect('clicked', () => this.exit(true));
-        this._field = new St.Label({style_class: 'tkp-emoji-search-field', y_align: Clutter.ActorAlign.CENTER});
+        // The field the row's full height (a bin around the text: a label alone is as high as its text)
+        this._field = new St.Label({y_align: Clutter.ActorAlign.CENTER});
+        this._fieldBox = new St.Bin({style_class: 'tkp-emoji-search-field', child: this._field,
+            x_align: Clutter.ActorAlign.START});
         this._results = new St.BoxLayout({style_class: 'tkp-emoji-search-results'});
         // AUTOMATIC (not EXTERNAL, which sizes the row to the view and squeezed the emoji down to "…"): the row
         // keeps its natural width and scrolls
@@ -1232,25 +1608,10 @@ class EmojiSearch {
             child: this._results,
         });
         this._scroll = scroll;
-        // Touch scrolling: a horizontal drag scrolls the results (St.ScrollView only scrolls with a wheel or
-        // touchpad). Once the drag is recognized it takes the touch, so the result under the finger is not picked.
-        const pan = new Clutter.PanGesture({pan_axis: Clutter.PanAxis.X});
-        let start = 0;
-        pan.connect('recognize', () => {
-            start = this._adjustment()?.value ?? 0;
-        });
-        pan.connect('pan-update', () => {
-            const adjustment = this._adjustment();
-            if (!adjustment)
-                return;
-            const delta = pan.get_accumulated_delta();
-            const dx = delta?.get_x?.() ?? delta?.x ?? 0;
-            adjustment.value = Math.clamp(start - dx, adjustment.lower,
-                Math.max(adjustment.lower, adjustment.upper - adjustment.page_size));
-        });
-        scroll.add_action(pan);
+        // Touch scrolling: a horizontal drag scrolls the results
+        addTouchPan(scroll, false);
         this._strip.add_child(back);
-        this._strip.add_child(this._field);
+        this._strip.add_child(this._fieldBox);
         this._strip.add_child(scroll);
         if (keyboard._suggestions)
             keyboard.insert_child_above(this._strip, keyboard._suggestions);
@@ -1261,23 +1622,6 @@ class EmojiSearch {
             if (!keyboard.visible)
                 this.exit(false);
         }, this);
-
-        // GNOME marks the current category's tab from the 'page-changed' signal, whose first argument is
-        // declared as an integer but given the category's label (a string), so it never matches: take the
-        // category from the pager instead.
-        if (selection) {
-            const search = this;
-            selection._onPageChanged = function (_sectionLabel, page, nPages) {
-                const pager = this._emojiPager;
-                const current = pager._pages?.[pager._curPage]?.section;
-                this._curPage = page;
-                this._pageIndicator.setNPages(nPages);
-                this._updateIndicatorPosition();
-                for (const section of this._sections)
-                    section.button?.setLatched(section === current);
-                search._markTab(current);
-            };
-        }
 
         // Recently used: every emoji inserted from the panel (variants too) or from the search
         this._recentSection = null;
@@ -1308,20 +1652,39 @@ class EmojiSearch {
         }
         if (!present || !recent.length)
             this._rebuildTabs();
-        if (pager._nCols)
-            pager._initPagingInfo();
-        pager._curPage = null;  // so the page is drawn again, from the first section
+        this._scroller.rebuild();  // from the first section
     }
 
-    /** A tab per section in the top bar: built again when the recent section comes or goes. */
+    /** The columns the rail (one) and the category list take, of the panel's: about a third. */
+    _sideColumns(nCols) {
+        return Math.min(5, Math.max(3, Math.round(nCols / 3)));
+    }
+
+    /** The rail (one column), the category column and the grid, side by side in the panel's columns. */
+    _layoutBody(nCols, side) {
+        for (const child of this._body.get_children())
+            this._body.remove_child(child);
+        this._bodyLayout.attach(this._rail, 0, 0, 1, 1);
+        this._bodyLayout.attach(this._side, 1, 0, side - 1, 1);
+        this._bodyLayout.attach(this._content, side, 0, Math.max(1, nCols - side), 1);
+    }
+
+    /** A row per section in the category column: built again when the recent section comes or goes. */
     _rebuildTabs() {
         this._tabs.destroy_all_children();
         this._tabButtons = new Map();
         const selection = this._keyboard._emojiSelection;
         for (const section of selection?._sections ?? []) {
-            const tab = new St.Button({style_class: 'tkp-emoji-tab', label: section.label, can_focus: false,
+            const category = emojiCategory(section);
+            const row = new St.BoxLayout({style_class: 'tkp-emoji-category-content'});
+            row.add_child(new St.Icon({icon_name: category.icon, style_class: 'tkp-emoji-category-icon',
+                y_align: Clutter.ActorAlign.CENTER}));
+            const label = new St.Label({text: category.name, y_align: Clutter.ActorAlign.CENTER, x_expand: true});
+            label.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
+            row.add_child(label);
+            const tab = new St.Button({style_class: 'tkp-emoji-category', child: row, can_focus: false,
                 x_expand: true});
-            tab.connect('clicked', () => selection._emojiPager.setCurrentSection(section, 0));
+            tab.connect('clicked', () => this._scroller.jumpTo(section));
             this._tabs.add_child(tab);
             this._tabButtons.set(section, tab);
         }
@@ -1343,17 +1706,20 @@ class EmojiSearch {
         selection._sections.shift();
         this._recentSection = null;
         this._rebuildTabs();
-        if (selection._emojiPager._nCols)
-            selection._emojiPager._initPagingInfo();
-        selection._emojiPager._curPage = null;
+        this._scroller.rebuild();
     }
 
     _adjustment() {
-        return this._scroll.hadjustment ?? this._scroll.get_hscroll_bar?.()?.get_adjustment?.() ?? null;
+        return scrollAdjustment(this._scroll, false);
     }
 
     get stripHeight() {
         return this._strip.visible ? this._strip.get_preferred_height(-1)[1] : 0;
+    }
+
+    /** How much taller the search row is than the suggestion strip it replaces: the keyboard grows by that. */
+    get extraHeight() {
+        return this.active ? Math.max(0, this.stripHeight - (this._replacedHeight ?? 0)) : 0;
     }
 
     enter() {
@@ -1376,16 +1742,15 @@ class EmojiSearch {
     }
 
     /**
-     * The search takes the suggestion strip's row (and height) while it is open: GNOME's strip, with "Powered by
-     * FUTO Swipe" and the Num Lock switch, is hidden, and kept hidden if suggestions arrive meanwhile.
+     * The search takes the suggestion strip's row while it is open: GNOME's strip, with "Powered by FUTO Swipe" and
+     * the Num Lock switch, is hidden, and kept hidden if suggestions arrive meanwhile. The search row is taller (larger
+     * field and emoji): the keyboard grows by the difference (_relayout), so the keys keep their size.
      */
     _showInSuggestionsRow(searching) {
         const suggestions = this._keyboard._suggestions;
         suggestions?.disconnectObject(this);
         if (searching) {
-            const height = suggestions?.visible ? suggestions.height : 0;
-            // Exactly the strip's height, so the keys do not move
-            this._strip.set_style(height ? `height: ${Math.round(height)}px;` : null);
+            this._replacedHeight = suggestions?.visible ? suggestions.height : 0;
             suggestions?.hide();
             suggestions?.connectObject('notify::visible', () => {
                 if (this.active && suggestions.visible)
@@ -1398,6 +1763,7 @@ class EmojiSearch {
         }
         for (const end of stripEnds)
             end.visible = !searching;
+        this._keyboard._relayout();
     }
 
     _switching(callback) {
@@ -1417,6 +1783,14 @@ class EmojiSearch {
     backspace() {
         this._query = [...this._query].slice(0, -1).join('');
         this._update();
+    }
+
+    /** Ctrl+V: the clipboard's text into the query (on one line). */
+    paste() {
+        St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_clipboard, text) => {
+            if (this.active && text)
+                this.type(text.replace(/\s+/g, ' '));
+        });
     }
 
     pickFirst() {
@@ -1439,10 +1813,10 @@ class EmojiSearch {
     _update() {
         if (this._query) {
             this._field.text = `${this._query}▏`;
-            this._field.remove_style_pseudo_class('empty');
+            this._fieldBox.remove_style_pseudo_class('empty');
         } else {
             this._field.text = 'Search emoji';
-            this._field.add_style_pseudo_class('empty');
+            this._fieldBox.add_style_pseudo_class('empty');
         }
         this._results.destroy_all_children();
         const adjustment = this._adjustment();
@@ -1467,24 +1841,30 @@ class EmojiSearch {
         this._removeRecents();
         const selection = this._keyboard._emojiSelection;
         if (selection) {
-            delete selection._onPageChanged;  // GNOME's own again
+            // GNOME's paged grid again
+            delete selection._emojiPager.setCurrentPage;
+            selection._emojiPager.show();
+            selection._pageIndicator.show();
             delete selection.setRatio;
             const ratio = this._keyboard._currentPage?.getRatio();
             if (ratio)
                 selection.setRatio(...ratio);  // the bottom row back
         }
         this._bar.disconnect(this._barClickedId);
+        this._tabButtons = null;
         // Children first, each on its own (destroying a container destroys its children too)
-        this._bar.destroy();
-        this._bar = null;
-        this._tabs.destroy();
-        this._tabs = null;
-        this._topBar.destroy();
-        this._topBar = null;
+        this._scroller.destroy();
+        this._scroller = null;
+        for (const name of ['_bar', '_tabs', '_tabScroll', '_head', '_side', '_content', '_rail', '_body']) {
+            this[name].destroy();
+            this[name] = null;
+        }
         this._results.destroy();
         this._results = null;
         this._field.destroy();
         this._field = null;
+        this._fieldBox.destroy();
+        this._fieldBox = null;
         this._scroll.destroy();
         this._scroll = null;
         this._strip.destroy();
@@ -3002,7 +3382,7 @@ export default class TouchKeyboardPlus extends Extension {
                 ? self._settings.get_int('height-landscape') : self._settings.get_int('height-portrait');
             this.width = monitor.width;
             this.height = Math.clamp(monitor.height * percent / 100, Math.min(minHeight, monitor.height * 0.6),
-                monitor.height * 0.6);
+                monitor.height * 0.6) + (this._tkpSearch?.extraHeight ?? 0);
             self._stretch(this);
         });
 
@@ -3114,8 +3494,16 @@ export default class TouchKeyboardPlus extends Extension {
         this._injections.overrideMethod(proto, 'commit', original => {
             realCommit = original;
             return function (text, modifiers) {
-                // Ctrl, Super or Alt held on the extra keys: key presses, so the app gets the shortcut (Ctrl+C)
-                if (heldModifiers.size > 0 && !this._tkpSearch?.active) {
+                // Ctrl+V while searching: pastes into the query
+                if (this._tkpSearch?.active && heldModifiers.size === 1 && heldModifiers.has(Clutter.KEY_Control_L) &&
+                    text.toLowerCase() === 'v') {
+                    this._tkpSearch.paste();
+                    releaseLockedModifiers(Clutter.KEY_v);
+                    return Promise.resolve();
+                }
+                // Ctrl, Super or Alt held on the extra keys: key presses, so the app gets the shortcut (Ctrl+C);
+                // also while searching, which takes only what is typed
+                if (heldModifiers.size > 0) {
                     superAlone = false;
                     for (const keyval of this._getKeyvalsFromString(text)) {
                         this.keyvalPress(keyval);
@@ -3172,15 +3560,18 @@ export default class TouchKeyboardPlus extends Extension {
                 editingWord = true;
                 scheduleLookup();
             }
-            if (this._tkpSearch?.active) {
-                if (keyval === Clutter.KEY_Return || keyval === Clutter.KEY_KP_Enter)
-                    this._tkpSearch.pickFirst();
-                return;  // arrows, Tab: nothing to do in the query
+            // While searching, Enter picks the first result; every other key (the extra keys, the number pad's
+            // navigation keys, PrtSc, shortcuts) goes on as usual: only typing goes into the query
+            if (this._tkpSearch?.active && heldModifiers.size === 0 &&
+                (keyval === Clutter.KEY_Return || keyval === Clutter.KEY_KP_Enter)) {
+                this._tkpSearch.pickFirst();
+                searchKeysTaken.add(keyval);
+                return;
             }
             original.call(this, keyval);
         });
         this._injections.overrideMethod(proto, 'keyvalRelease', original => function (keyval) {
-            if (this._tkpSearch?.active)
+            if (searchKeysTaken.delete(keyval))
                 return;
             original.call(this, keyval);
             releaseLockedModifiers(keyval);

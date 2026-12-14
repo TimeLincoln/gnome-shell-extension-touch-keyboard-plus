@@ -45,12 +45,16 @@ GNOME's stock keyboard (they still get the long-press delay).
   centered, left or right with the gaps set in the preferences.
 - **Look**: filled keys, borders only, or labels only (no border or background), and an Android-style bubble
   showing the key being pressed.
-- **Emoji search**, as on Gboard. While searching, the letter keys type into
-  the query, results update as you type and scroll with a finger drag (by name, and by keyword from IBus's emoji dictionary when installed:
-  "happy" finds 😀), tapping one inserts it, Enter inserts the first, and ← returns to the emoji panel.
-- **Gboard's emoji panel**: a top bar with back (to the letters), the search bar, a tab per category and hide;
-  larger emoji; the recently used emoji (32, kept across restarts) as the first tab (🕘); the current tab
-  highlighted (GNOME 51 never highlights it: its signal declares the category label as an integer).
+- **Emoji search**, as on Gboard. While searching, the letter keys type into the query (Ctrl+V pastes into it),
+  results update as you type (by name, and by keyword from IBus's emoji dictionary when installed: "happy" finds
+  😀), tapping one inserts it, Enter inserts the first, and ← returns to the emoji panel. The search row is taller
+  than the suggestion strip, with large results; the keyboard grows by the difference, so the keys keep their size.
+  The extra keys, the number pad's navigation keys, PrtSc and shortcuts keep working as usual.
+- **Gboard's tablet emoji panel**: a rail with the emoji mode, ABC and hide; a column with back, the search bar and
+  the categories (the current one highlighted); and one scrolling grid of large emoji with a title per category,
+  the recently used emoji (32, kept across restarts) first.
+- **Touch scrolling with momentum** in the emoji grid, the categories and the search results: drag to scroll, flick
+  and it glides on and slows down as on a phone; a touch stops it.
 - **Swipe typing** (optional, powered by FUTO Swipe): slide across the letters of a word and lift to type it,
   with the alternatives in GNOME's suggestion strip above the keys; tapping one replaces the word. Needs the
   separate [touch-keyboard-plus-swipe](https://github.com/TimeLincoln/touch-keyboard-plus-swipe) helper (one
@@ -92,13 +96,14 @@ on a phone (1 2 3 at the top), with hide at the end of the bottom row.
 
 ![The number page: symbols, then Home, Ins, PgUp, End, Del, PgDn, PrtSc, Fn and the arrows, then the digits 1 to 9 and 0 in a phone layout with math symbols, Backspace, Enter, Tab, space and hide, between the extra keys and the number pad](screenshot-numbers.png)
 
-The emoji panel, in Gboard's layout: back, the search bar, a tab per category with the recently used emoji first.
-It takes the letters' place; the number pad and the extra keys stay beside it.
+The emoji panel, in Gboard's tablet layout: the emoji mode, ABC and hide on the left; back, the search bar and the
+categories; then the emoji, the recently used first. It takes the letters' place; the number pad and the extra keys
+stay beside it. (The screenshots show the earlier layout.)
 
 ![The emoji panel: back button, search bar and category tabs along the top, recently used emoji shown, between the extra keys and the number pad](screenshot-emoji.png)
 
-Searching for emoji: the search takes the suggestion strip's row, the letter keys type into it, and results update
-as you type.
+Searching for emoji: the search takes the suggestion strip's row (taller), the letter keys type into it, and results
+update as you type.
 
 ![Emoji search: the query "happy" with matching emoji in the row above the letter keys](screenshot-emoji-search.png)
 

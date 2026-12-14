@@ -124,36 +124,75 @@
   color: #ffffff;
 }
 
-/* Emoji search (Gboard-style) */
-.tkp-emoji-topbar {
-  padding: 6px 8px 2px 8px;
-  spacing: 6px;
+/* Emoji panel, Gboard's tablet layout: a rail, a column with back, search and the categories, and the grid */
+.tkp-emoji-body {
+  padding: 4px 6px 0 6px;
+}
+
+.tkp-emoji-rail {
+  padding: 6px 6px 6px 0;
+  spacing: 12px;
+}
+
+.tkp-emoji-rail-button {
+  min-height: 76px;
+  border-radius: 22px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  /* As the main keyboard's action keys (.keyboard-key.default-key): the same label and icon size */
+  font-size: 1.6em;
+  font-weight: 600;
+}
+
+.tkp-emoji-rail-button:hover,
+.tkp-emoji-rail-button:active {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.tkp-emoji-rail-button.tkp-emoji-rail-current,
+.tkp-emoji-rail-button.tkp-emoji-rail-current:hover {
+  background-color: st-transparentize(-st-accent-color, 0.45);
+}
+
+.tkp-emoji-rail-icon {
+  icon-size: 1.5em;
+}
+
+.tkp-emoji-side {
+  padding: 6px 6px 0 6px;
+  spacing: 10px;
+}
+
+.tkp-emoji-head {
+  spacing: 10px;
 }
 
 .tkp-emoji-topbar-button {
-  padding: 8px 12px;
+  min-width: 76px;
+  min-height: 76px;
   border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.10);
+}
+
+.tkp-emoji-topbar-button StIcon {
+  icon-size: 34px;
 }
 
 .tkp-emoji-topbar-button:active,
 .tkp-emoji-topbar-button:hover {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(255, 255, 255, 0.18);
 }
 
 .tkp-emoji-search-bar {
-  min-width: 300px;
-  padding: 8px 16px;
+  min-height: 76px;
+  padding: 0 28px;
   border-radius: 999px;
   background-color: rgba(255, 255, 255, 0.10);
-  color: rgba(255, 255, 255, 0.65);
+  color: rgba(255, 255, 255, 0.6);
 }
 
 .tkp-emoji-search-bar-content {
-  spacing: 8px;
-}
-
-.tkp-emoji-search-icon {
-  icon-size: 1em;
+  font-size: 1.75em;
 }
 
 .tkp-emoji-search-bar:hover,
@@ -161,42 +200,63 @@
   background-color: rgba(255, 255, 255, 0.16);
 }
 
-.tkp-emoji-tabs {
-  spacing: 2px;
+.tkp-emoji-categories {
+  spacing: 0;
 }
 
-.tkp-emoji-tab {
-  font-size: 1.5em;
-  padding: 4px 4px;
-  border-radius: 8px 8px 0 0;
+.tkp-emoji-category {
+  min-height: 62px;
+  padding: 0 24px;
+  border-radius: 999px;
+  font-size: 1.7em;
+  color: rgba(255, 255, 255, 0.85);
 }
 
-.tkp-emoji-tab:hover,
-.tkp-emoji-tab:active {
+.tkp-emoji-category:hover,
+.tkp-emoji-category:active {
   background-color: rgba(255, 255, 255, 0.10);
 }
 
-/* St draws no one-sided border on a rounded box: the underline is an inset shadow */
-.tkp-emoji-tab:checked {
-  background-color: st-transparentize(-st-accent-color, 0.75);
-  box-shadow: inset 0 -3px 0 0 -st-accent-color;
+.tkp-emoji-category:checked {
+  background-color: st-transparentize(-st-accent-color, 0.45);
+  color: #ffffff;
+}
+
+.tkp-emoji-category-content {
+  spacing: 20px;
+}
+
+.tkp-emoji-category-icon {
+  icon-size: 1.05em;
+}
+
+.tkp-emoji-section {
+  padding: 0 16px 6px 16px;
+  font-size: 1.45em;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.65);
 }
 
 /* Gboard-sized emoji in the grid */
 #keyboard .emoji-page .keyboard-key {
-  font-size: 2.2em;
+  font-size: 4.2em;
 }
 
-/* In the suggestion strip's row, at its height (set while searching) */
+/* In the suggestion strip's row, taller than it: the keyboard grows by the difference while searching */
 .tkp-emoji-search-strip {
-  padding: 0 8px;
-  spacing: 8px;
-  min-height: 48px;
+  padding: 10px 12px;
+  spacing: 12px;
+  height: 100px;  /* 120 with the padding */
 }
 
 .tkp-emoji-search-back {
-  padding: 8px 12px;
+  min-width: 96px;
   border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.10);
+}
+
+.tkp-emoji-search-back StIcon {
+  icon-size: 38px;
 }
 
 .tkp-emoji-search-back:active {
@@ -204,11 +264,12 @@
 }
 
 .tkp-emoji-search-field {
-  min-width: 220px;
-  padding: 8px 16px;
+  min-width: 420px;
+  padding: 0 32px;
   border-radius: 999px;
   background-color: rgba(255, 255, 255, 0.10);
   color: #ffffff;
+  font-size: 2em;
 }
 
 .tkp-emoji-search-field:empty {
@@ -216,16 +277,16 @@
 }
 
 .tkp-emoji-search-results {
-  spacing: 2px;
+  spacing: 4px;
 }
 
 /* The minimum width keeps each emoji whole: St scrolls the row only when its minimum width does not fit,
    and otherwise squeezes the buttons */
 .tkp-emoji-result {
-  font-size: 1.7em;
-  min-width: 1.4em;
-  padding: 2px 8px;
-  border-radius: 8px;
+  font-size: 4.2em;
+  min-width: 1.6em;
+  padding: 0 12px;
+  border-radius: 16px;
 }
 
 .tkp-emoji-result:active {
@@ -234,7 +295,8 @@
 
 .tkp-emoji-search-none {
   color: rgba(255, 255, 255, 0.55);
-  padding: 0 8px;
+  padding: 0 16px;
+  font-size: 1.75em;
 }
 
 /* Emoji panel: the bottom row is a flat tab bar (ABC, a tab per category, hide), the current category
